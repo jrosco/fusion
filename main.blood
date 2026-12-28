@@ -134,11 +134,15 @@ fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } 
 
 // --- protocol: run a provider subprocess ----------------------------------------
 
-fn run_provider(provider: str, op: str, config: str) -> Resp needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+fn run_provider(provider: str, op: str, config: str, prev: Option<str>) -> Resp needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
     let bin = provider_bin(provider)?
     let cmd = std.sys.command(bin)
     std.sys.arg(mut cmd, op)
     std.sys.arg(mut cmd, config)
+    match prev {
+        .Some(p) => std.sys.arg(mut cmd, p),
+        .None => (),
+    }
     let out = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => fail EngineError { why: "provider '$provider' exited non-zero: ${output.stderr}" },
         std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `fusion plugin install $provider <path-to-binary>`)" },
@@ -149,17 +153,17 @@ fn run_provider(provider: str, op: str, config: str) -> Resp needs { std.sys.Fs,
 }
 
 fn provider_exists(r: Resource) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
-    let resp = run_provider(r.provider, "exists", r.config)?
+    let resp = run_provider(r.provider, "exists", r.config, .None)?
     if resp.ok { resp.exists } else { fail EngineError { why: resp.why } }
 }
 
-fn provider_apply(r: Resource) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
-    let resp = run_provider(r.provider, "apply", r.config)?
+fn provider_apply(r: Resource, prev: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let resp = run_provider(r.provider, "apply", r.config, prev)?
     if resp.ok { resp.output } else { fail EngineError { why: resp.why } }
 }
 
 fn provider_destroy(r: Resource) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
-    let resp = run_provider(r.provider, "destroy", r.config)?
+    let resp = run_provider(r.provider, "destroy", r.config, .None)?
     if resp.ok { resp.output } else { fail EngineError { why: resp.why } }
 }
 
@@ -664,7 +668,11 @@ fn apply_run(stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_imp
 
     let out = ""
     for r in desired {
-        out.push(provider_apply(r)?)
+        let prev: Option<str> = match find_by_id(state, r.id) {
+            .Some(p) => Option.Some(p.config.clone()),
+            .None => Option.None,
+        }
+        out.push(provider_apply(r, prev)?)
     }
     for r in state {
         if find_by_id(desired, r.id) is .None {
@@ -827,7 +835,11 @@ fn rollback_run(stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs 
 
     let out = ""
     for r in to.stack {
-        out.push(provider_apply(r)?)
+        let prev: Option<str> = match find_by_id(from.stack, r.id) {
+            .Some(p) => Option.Some(p.config.clone()),
+            .None => Option.None,
+        }
+        out.push(provider_apply(r, prev)?)
     }
     for r in from.stack {
         if find_by_id(to.stack, r.id) is .None {
