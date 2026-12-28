@@ -82,7 +82,15 @@ fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Engi
     fail EngineError { why: "no plugin installed for provider '$name'" }
 }
 
-fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    // Reject a bad target up front — the #1 footgun is passing the clone *directory*
+    // (trailing slash) instead of the built binary.
+    let st = std.sys.Fs.stat(bin) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "'$bin' does not exist — build the provider first, then pass its binary path" },
+    }
+    if st.kind is std.sys.FileKind.Dir {
+        fail EngineError { why: "'$bin' is a directory, not a binary — pass the built binary, e.g. .../aws-provider" }
+    }
     let dir = plugins_dir()
     std.sys.Fs.make_dir_all(dir)?
     let path = manifest_path()
@@ -109,7 +117,7 @@ fn run_provider(provider: str, op: str, config: str) -> Resp needs { std.sys.Fs,
     std.sys.arg(mut cmd, config)
     let out = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => fail EngineError { why: "provider '$provider' exited non-zero: ${output.stderr}" },
-        std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider'" },
+        std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `iac plugin install $provider <path-to-binary>`)" },
     }
     std.json.decode(out.stdout) catch {
         std.json.Bad { .. } => fail EngineError { why: "provider '$provider' returned bad JSON" },
