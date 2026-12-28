@@ -207,52 +207,131 @@ fn unwrap_body(config: str) -> Option<std.json.Value> {
     }
 }
 
-// Look up a key in an object Value, returning Null when absent.
-fn field(obj: std.json.Value, key: str) -> std.json.Value {
-    std.json.Value.get(obj, key) catch { _ => .Null }
+// Render `field: old -> new` for every parameter that changed, recursing into nested
+// objects and arrays so complex fields (lifecycle rules, tags, …) show the sub-field that
+// changed rather than the whole encoded value. Added shows `null ->`, removed shows
+// `-> null`.
+
+struct Entries {
+    keys: Vec<str>,
+    values: Vec<std.json.Value>,
 }
 
-fn has_key(obj: std.json.Value, key: str) -> bool {
-    let _ = std.json.Value.get(obj, key) catch { _ => return false }
-    true
+// Consume a Value into parallel vectors (a read param can't be `match`ed by value, so
+// these helpers take the Value by `move`).
+fn object_entries(move v: std.json.Value) -> Entries {
+    match v {
+        .Object { keys, values } => {
+            let ks: Vec<str> = []
+            let vs: Vec<std.json.Value> = []
+            let i: u64 = 0
+            while i < std.buf.len(keys) {
+                ks.push(std.buf.get(keys, i).clone())
+                vs.push(std.buf.get(values, i).clone())
+                i += 1
+            }
+            Entries { keys: ks, values: vs }
+        }
+        _ => Entries { keys: [], values: [] },
+    }
 }
 
-// Render `field: old -> new` for every parameter that changed (added shows `null ->`,
-// removed shows `-> null`).
+fn list_items(move v: std.json.Value) -> Vec<std.json.Value> {
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            let i: u64 = 0
+            while i < std.buf.len(items) {
+                out.push(std.buf.get(items, i).clone())
+                i += 1
+            }
+            out
+        }
+        _ => [],
+    }
+}
+
+fn find_value(e: Entries, key: str) -> std.json.Value {
+    let i: u64 = 0
+    while i < e.keys.len() {
+        if e.keys[i] == key { return e.values[i].clone() }
+        i += 1
+    }
+    .Null
+}
+
+fn has_entry(e: Entries, key: str) -> bool {
+    let i: u64 = 0
+    while i < e.keys.len() {
+        if e.keys[i] == key { return true }
+        i += 1
+    }
+    false
+}
+
+fn join_path(path: str, seg: str) -> str {
+    if path.is_empty() { seg.clone() } else { "$path.$seg" }
+}
+
+fn diff_value(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    if before.is_object() && after.is_object() {
+        diff_object(path, before, after)
+    } else if before.is_array() && after.is_array() {
+        diff_list(path, before, after)
+    } else {
+        let bo = std.json.Value.encode(before)
+        let ao = std.json.Value.encode(after)
+        if bo == ao { "" } else { "    ${path}: $bo -> $ao\n" }
+    }
+}
+
+fn diff_object(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    let be = object_entries(before)
+    let ae = object_entries(after)
+    let out = ""
+    let i: u64 = 0
+    while i < ae.keys.len() {
+        let k = ae.keys[i].clone()
+        let nv = ae.values[i].clone()
+        let ov = find_value(be, k)
+        out.push(diff_value(join_path(path, k), ov, nv))
+        i += 1
+    }
+    let j: u64 = 0
+    while j < be.keys.len() {
+        let k = be.keys[j].clone()
+        if !has_entry(ae, k) {
+            let ov = be.values[j].clone()
+            out.push("    ${join_path(path, k)}: ${std.json.Value.encode(ov)} -> null\n")
+        }
+        j += 1
+    }
+    out
+}
+
+fn diff_list(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    let bi = list_items(before)
+    let ai = list_items(after)
+    let out = ""
+    let n: u64 = if bi.len() > ai.len() { bi.len() } else { ai.len() }
+    let i: u64 = 0
+    while i < n {
+        if i < bi.len() && i < ai.len() {
+            out.push(diff_value("$path[$i]", bi[i].clone(), ai[i].clone()))
+        } else if i < ai.len() {
+            out.push("    + $path[$i]: ${std.json.Value.encode(ai[i].clone())}\n")
+        } else {
+            out.push("    - $path[$i]: ${std.json.Value.encode(bi[i].clone())}\n")
+        }
+        i += 1
+    }
+    out
+}
+
 fn diff_config(before: str, after: str) -> str {
     let b = unwrap_body(before) ?? .Null
     let a = unwrap_body(after) ?? .Null
-    let out = ""
-    match a {
-        .Object { keys, values } => {
-            let i: u64 = 0
-            while i < std.buf.len(keys) {
-                let k = std.buf.get(keys, i).clone()
-                let nv = std.buf.get(values, i).clone()
-                let ov = field(b, k)
-                if std.json.Value.encode(ov) != std.json.Value.encode(nv) {
-                    out.push("    $k: ${std.json.Value.encode(ov)} -> ${std.json.Value.encode(nv)}\n")
-                }
-                i += 1
-            }
-        }
-        _ => (),
-    }
-    match b {
-        .Object { keys, values } => {
-            let i: u64 = 0
-            while i < std.buf.len(keys) {
-                let k = std.buf.get(keys, i).clone()
-                let ov = std.buf.get(values, i).clone()
-                if !has_key(a, k) {
-                    out.push("    $k: ${std.json.Value.encode(ov)} -> null\n")
-                }
-                i += 1
-            }
-        }
-        _ => (),
-    }
-    out
+    diff_value("", b, a)
 }
 
 // List a resource's parameters as `field: value`, for describing what an add/remove
@@ -656,6 +735,15 @@ test "diff_config renders changed fields, omits unchanged" {
     assert d.contains("tags:")
     assert !d.contains("name:")
     assert !d.contains("reg:")
+}
+
+test "diff_config recurses into nested arrays and objects" {
+    let before = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Enabled\"}],\"public_access_block\":{\"block_public_acls\":false}}}"
+    let after = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Disabled\"}],\"public_access_block\":{\"block_public_acls\":true}}}"
+    let d = diff_config(before, after)
+    assert d.contains("lifecycle[0].status: \"Enabled\" -> \"Disabled\"")
+    assert d.contains("public_access_block.block_public_acls: false -> true")
+    assert !d.contains("id:")  // the unchanged lifecycle id is omitted
 }
 
 test "has_flag finds --auto-* after the command" {
