@@ -1,0 +1,408 @@
+namespace iac
+
+// The ENGINE — schema-agnostic. A resource is opaque {id, provider, config}; the engine
+// diffs on id, routes by provider, and shells out to provider binaries over the JSON
+// protocol. It knows nothing about what a "bucket" is, and has no dependencies.
+
+@derive(std.Json, Eq, Show)
+struct Resource {
+    id: str,
+    provider: str,
+    config: str,
+}
+
+// Protocol response — what every provider prints on stdout.
+@derive(std.Json)
+struct Resp {
+    ok: bool = true,
+    exists: bool = false,
+    output: str = "",
+    why: str = "",
+}
+
+@derive(Show, Eq)
+struct EngineError {
+    why: str,
+}
+
+// --- helpers -------------------------------------------------------------------
+
+fn sha256_hex(data: [u8]) -> str {
+    std.text.to_hex(std.crypto.sha256(data).to_vec())
+}
+
+fn states_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.iac/states"
+}
+
+fn plugins_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.iac/plugins"
+}
+
+fn lock_path() -> str needs { std.sys.Env } {
+    let dir = states_dir()
+    "$dir/.lock"
+}
+
+fn manifest_path() -> str needs { std.sys.Env } {
+    let dir = plugins_dir()
+    "$dir/manifest.json"
+}
+
+// --- plugin registry ------------------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+struct PluginEntry {
+    name: str,
+    bin: str,
+}
+
+fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EngineError } {
+    let path = manifest_path()
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot check plugin manifest" },
+    }
+    if !exists {
+        fail EngineError { why: "no plugins installed — run `iac plugin install <name> <path>`" }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot read plugin manifest" },
+        std.Malformed { .. } => fail EngineError { why: "plugin manifest is not UTF-8" },
+    }
+    let entries: Vec<PluginEntry> = std.json.decode(text) catch {
+        std.json.Bad { .. } => fail EngineError { why: "plugin manifest is bad JSON" },
+    }
+    for e in entries {
+        if e.name == name { return e.bin.clone() }
+    }
+    fail EngineError { why: "no plugin installed for provider '$name'" }
+}
+
+fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = plugins_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let path = manifest_path()
+    let entries: Vec<PluginEntry> = if std.sys.Fs.exists(path)? {
+        std.json.decode(std.sys.Fs.read_text(path)?)?
+    } else {
+        []
+    }
+    let kept: Vec<PluginEntry> = []
+    for e in entries {
+        if e.name != name { kept.push(e.clone()) }
+    }
+    kept.push(PluginEntry { name: name.clone(), bin: bin.clone() })
+    std.sys.write_text(path, std.json.encode(kept))?
+    "installed provider '$name'\n"
+}
+
+// --- protocol: run a provider subprocess ----------------------------------------
+
+fn run_provider(provider: str, op: str, config: str) -> Resp needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let bin = provider_bin(provider)?
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, op)
+    std.sys.arg(mut cmd, config)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "provider '$provider' exited non-zero: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider'" },
+    }
+    std.json.decode(out.stdout) catch {
+        std.json.Bad { .. } => fail EngineError { why: "provider '$provider' returned bad JSON" },
+    }
+}
+
+fn provider_exists(r: Resource) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let resp = run_provider(r.provider, "exists", r.config)?
+    if resp.ok { resp.exists } else { fail EngineError { why: resp.why } }
+}
+
+fn provider_apply(r: Resource) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let resp = run_provider(r.provider, "apply", r.config)?
+    if resp.ok { resp.output } else { fail EngineError { why: resp.why } }
+}
+
+fn provider_destroy(r: Resource) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let resp = run_provider(r.provider, "destroy", r.config)?
+    if resp.ok { resp.output } else { fail EngineError { why: resp.why } }
+}
+
+// --- diff ------------------------------------------------------------------------
+
+fn find_by_id(resources: Vec<Resource>, id: str) -> Option<Resource> {
+    for r in resources {
+        if r.id == id { return .Some(r.clone()) }
+    }
+    .None
+}
+
+struct Plan {
+    add: Vec<Resource>,
+    change: Vec<Resource>,
+    remove: Vec<Resource>,
+    drift: Vec<Resource>,
+}
+
+fn compute_plan(desired: Vec<Resource>, applied: Vec<Resource>) -> Plan {
+    let add = []
+    let change = []
+    let remove = []
+    for r in desired {
+        match find_by_id(applied, r.id) {
+            .None => add.push(r.clone()),
+            .Some(a) => if a != r { change.push(r.clone()) },
+        }
+    }
+    for r in applied {
+        if find_by_id(desired, r.id) is .None { remove.push(r.clone()) }
+    }
+    Plan { add, change, remove, drift: [] }
+}
+
+fn render_plan(p: Plan) -> str {
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 && p.drift.len() == 0 {
+        return "no changes — state matches config\n"
+    }
+    let out = ""
+    for r in p.add { out.push("+ ${r.provider}:${r.id}\n") }
+    for r in p.change { out.push("~ ${r.provider}:${r.id}\n") }
+    for r in p.remove { out.push("- ${r.provider}:${r.id}\n") }
+    for r in p.drift { out.push("! drift  ${r.provider}:${r.id} (missing from cloud)\n") }
+    out
+}
+
+// --- content-addressed state -----------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+struct Snapshot {
+    schema: u64,
+    parent: str,
+    stack: Vec<Resource>,
+}
+
+fn read_head() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let dir = states_dir()
+    let path = "$dir/HEAD"
+    if !std.sys.Fs.exists(path)? { return "" }
+    std.sys.Fs.read_text(path)?
+}
+
+fn read_state() -> Vec<Resource> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let hash = read_head()?
+    if hash.is_empty() { return [] }
+    let dir = states_dir()
+    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
+    snap.stack
+}
+
+fn write_snapshot(stack: Vec<Resource>, parent: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = states_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let snap = Snapshot { schema: 1, parent: parent.clone(), stack: stack.clone() }
+    let bytes = std.json.encode(snap)
+    let hash = sha256_hex(bytes)
+    std.sys.write_text("$dir/$hash.json", bytes)?
+    std.sys.write_text("$dir/HEAD", hash)?
+    hash
+}
+
+fn unlock_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+}
+
+// --- config loading (released artifact) ------------------------------------------
+
+fn load_desired(config_bin: str) -> Vec<Resource> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let out = std.sys.Process.run(std.sys.command(config_bin))?
+    std.json.decode(out.stdout)?
+}
+
+fn config_of(args: Vec<str>) -> str {
+    if args.len() >= 2 { args[1].clone() } else { "./iac-config" }
+}
+
+// --- commands ---------------------------------------------------------------------
+
+fn plan_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let state = read_state()?
+    let p = compute_plan(desired, state)
+    for r in state {
+        if !provider_exists(r)? { p.drift.push(r.clone()) }
+    }
+    render_plan(p)
+}
+
+fn apply_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    std.sys.Fs.make_dir_all(states_dir())?
+    let state = read_state()?
+    let lock = lock_path()
+    if std.sys.Fs.exists(lock)? {
+        return "refusing to apply: another apply is in progress\n"
+    }
+    std.sys.write_text(lock, "locked")?
+    defer unlock_quiet(lock)
+
+    let out = ""
+    for r in desired {
+        out.push(provider_apply(r)?)
+    }
+    for r in state {
+        if find_by_id(desired, r.id) is .None {
+            out.push(provider_destroy(r)?)
+        }
+    }
+    let cur = read_head()?
+    let new_hash = write_snapshot(desired, cur)?
+    "applied -> $new_hash\n$out"
+}
+
+fn destroy_run() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    std.sys.Fs.make_dir_all(states_dir())?
+    let state = read_state()?
+    let lock = lock_path()
+    if std.sys.Fs.exists(lock)? {
+        return "refusing to destroy: another apply is in progress\n"
+    }
+    std.sys.write_text(lock, "locked")?
+    defer unlock_quiet(lock)
+
+    let out = ""
+    for r in state {
+        out.push(provider_destroy(r)?)
+    }
+    let cur = read_head()?
+    let new_hash = write_snapshot([], cur)?
+    "destroyed (state -> $new_hash)\n$out"
+}
+
+fn show_run() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let hash = read_head()?
+    if hash.is_empty() {
+        return "no state yet — run `iac apply` first\n"
+    }
+    let dir = states_dir()
+    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
+    let chain = parent_chain(hash)?
+    let out = "current: $hash\nparent:  ${snap.parent}\n"
+    out.push("history (tip → root): ${std.text.join(chain, " <- ")}\n")
+    out.push("resources (${snap.stack.len()}):\n")
+    for r in snap.stack {
+        out.push("  ${r.provider}:${r.id}\n")
+    }
+    out
+}
+
+fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = states_dir()
+    let chain = []
+    let cur = tip.clone()
+    let guard: u64 = 0
+    while !cur.is_empty() && guard < 1000 {
+        chain.push(cur.clone())
+        let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
+        cur = snap.parent.clone()
+        guard += 1
+    }
+    chain
+}
+
+fn rollback_run() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let hash = read_head()?
+    if hash.is_empty() {
+        return "no state to roll back\n"
+    }
+    let dir = states_dir()
+    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
+    if snap.parent.is_empty() {
+        return "already at the initial commit — nothing to roll back\n"
+    }
+    std.sys.write_text("$dir/HEAD", snap.parent)?
+    "rolled back: $hash -> ${snap.parent}\n"
+}
+
+fn usage() -> str {
+    let u = "iac — a shareable infra engine (providers are installed plugins)\n\n"
+    u.push("usage:\n")
+    u.push("  iac plan [config-bin]      render config, diff vs state, check drift\n")
+    u.push("  iac apply [config-bin]     reconcile the cloud to config, checkpoint state\n")
+    u.push("  iac destroy                tear down every applied resource\n")
+    u.push("  iac show                   show current state + rewrite history\n")
+    u.push("  iac rollback               move the state pointer back one commit\n")
+    u.push("  iac plugin install N PATH  register a provider binary by name\n")
+    u
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    dispatch()
+}
+
+fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    try {
+        if args.len() == 0 {
+            std.sys.Stdio.write_out(usage())?
+            1
+        } else if args[0] == "plan" {
+            let desired = load_desired(config_of(args))?
+            std.sys.Stdio.write_out(plan_run(desired)?)?
+            0
+        } else if args[0] == "apply" {
+            let desired = load_desired(config_of(args))?
+            std.sys.Stdio.write_out(apply_run(desired)?)?
+            0
+        } else if args[0] == "destroy" {
+            std.sys.Stdio.write_out(destroy_run()?)?
+            0
+        } else if args[0] == "show" {
+            std.sys.Stdio.write_out(show_run()?)?
+            0
+        } else if args[0] == "rollback" {
+            std.sys.Stdio.write_out(rollback_run()?)?
+            0
+        } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
+            std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
+            0
+        } else {
+            std.sys.Stdio.write_out(usage())?
+            1
+        }
+    } catch {
+        EngineError { why } => {
+            std.sys.Stdio.eprintln("iac: $why")
+            4
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("iac: config or state is malformed JSON")
+            2
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("iac: config or state is not valid UTF-8")
+            3
+        }
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("iac: config binary exited non-zero:\n${output.stderr}")
+            5
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("iac: I/O error")
+            6
+        }
+    }
+}
+
+test "compute_plan diffs opaque resources by id" {
+    let desired: Vec<Resource> = [
+        Resource { id: "a", provider: "aws", config: "{}" },
+        Resource { id: "b", provider: "aws", config: "{\"new\":true}" },
+    ]
+    let applied: Vec<Resource> = [
+        Resource { id: "b", provider: "aws", config: "{\"old\":true}" },
+        Resource { id: "c", provider: "aws", config: "{}" },
+    ]
+    let p = compute_plan(desired, applied)
+    assert p.add.len() == 1 && p.add[0].id == "a"
+    assert p.change.len() == 1 && p.change[0].id == "b"
+    assert p.remove.len() == 1 && p.remove[0].id == "c"
+}

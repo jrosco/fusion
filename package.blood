@@ -1,0 +1,5 @@
+Package {
+    name: "iac"
+    version: "0.1.0"
+    entry: "iac.main"
+}
