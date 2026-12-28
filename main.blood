@@ -649,21 +649,71 @@ fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErr
     chain
 }
 
-fn rollback_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let hash = read_head()?
-    if hash.is_empty() {
+fn rollback_target(args: Vec<str>) -> Option<str> {
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] != "--auto-apply" { return .Some(args[i].clone()) }
+        i += 1
+    }
+    .None
+}
+
+// Roll the state (and the cloud) back to a snapshot: `fusion rollback [hash]`. With no
+// hash, one commit back (HEAD's parent). Reconciles the cloud to the target, confirms
+// first, then rewinds HEAD.
+fn rollback_run(args: Vec<str>, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let dir = states_dir()
+    let head = read_head()?
+    if head.is_empty() {
         return "no state to roll back\n"
     }
-    let dir = states_dir()
-    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
-    if snap.parent.is_empty() {
-        return "already at the initial commit — nothing to roll back\n"
+    let target = match rollback_target(args) {
+        .Some(h) => h,
+        .None => {
+            let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+            if snap.parent.is_empty() {
+                return "already at the initial commit — nothing to roll back\n"
+            }
+            snap.parent.clone()
+        }
     }
-    if !std.sys.Fs.exists("$dir/${snap.parent}.json")? {
-        return "no earlier history retained — only the last N snapshots are kept\n"
+    if !std.sys.Fs.exists("$dir/$target.json")? {
+        return "unknown snapshot '$target' — run `fusion show` to list history hashes\n"
     }
-    std.sys.write_text("$dir/HEAD", snap.parent)?
-    "rolled back: $hash -> ${snap.parent}\n"
+    let to: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$target.json")?)?
+    let from: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+    let p = compute_plan(to.stack, from.stack)
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
+        std.sys.write_text("$dir/HEAD", target)?
+        return "rolled back $head -> $target (state only — no cloud change)\n"
+    }
+    let preview = "rollback $head -> $target\n"
+    preview.push(render_plan(p))
+    std.sys.Stdio.write_out(preview)?
+    if !auto_apply {
+        if !confirm("apply this rollback? [y/N] ") {
+            return "aborted — nothing rolled back\n"
+        }
+    }
+
+    let lock = lock_path()
+    if std.sys.Fs.exists(lock)? {
+        return "refusing to roll back: another apply is in progress\n"
+    }
+    std.sys.write_text(lock, "locked")?
+    defer unlock_quiet(lock)
+
+    let out = ""
+    for r in to.stack {
+        out.push(provider_apply(r)?)
+    }
+    for r in from.stack {
+        if find_by_id(to.stack, r.id) is .None {
+            out.push(provider_destroy(r)?)
+        }
+    }
+    std.sys.write_text("$dir/HEAD", target)?
+    "rolled back $head -> $target\n$out"
 }
 
 fn usage() -> str {
@@ -673,10 +723,10 @@ fn usage() -> str {
     u.push("  fusion apply [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy                 tear down every applied resource\n")
     u.push("  fusion show [hash]             show state + history; with a hash, diff it to HEAD\n")
-    u.push("  fusion rollback                move the state pointer back one commit\n")
+    u.push("  fusion rollback [hash]          roll back to a snapshot and reconcile the cloud\n")
     u.push("  fusion plugin install N PATH   register a provider binary by name\n")
     u.push("\nflags:\n")
-    u.push("  --auto-apply    run apply/destroy without confirming\n")
+    u.push("  --auto-apply    run apply/destroy/rollback without confirming\n")
     u.push("  --auto-import   adopt pre-existing cloud resources without asking\n")
     u
 }
@@ -709,7 +759,8 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             std.sys.Stdio.write_out(show_run(args)?)?
             0
         } else if args[0] == "rollback" {
-            std.sys.Stdio.write_out(rollback_run()?)?
+            let auto_apply = has_flag(args, "--auto-apply")
+            std.sys.Stdio.write_out(rollback_run(args, auto_apply)?)?
             0
         } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
             std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
