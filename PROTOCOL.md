@@ -15,7 +15,7 @@ append-only, content-addressed history.
 |---|---|---|---|
 | **config** | Your infrastructure, declared as typed Blood | your app repo (`config.blood`) | compiled to a binary |
 | **engine** | The schema-agnostic reconciler (`fusion`) | one frozen binary | shipped separately |
-| **plugin** | A per-cloud binary that does the real work | installed globally | one per provider |
+| **plugin** | A binary per resource kind that does the real work | installed globally | one binary per resource |
 
 They meet only through **JSON on stdio / argv** — there is no shared code and no
 in-memory coupling. The config is authored, the engine is downloaded, the plugin is
@@ -25,9 +25,10 @@ installed. This separation is the whole point.
 
 ## 2. The resource model
 
-Resources are declared in the [`fusion-model`](https://github.com/jrosco/fusion-model)
-package. To add a resource kind, add a variant to `Resource`; the engine and the diff
-pipeline pick it up automatically.
+Resources are declared in the `model/` package of the
+[`fusion-provider-aws`](https://github.com/jrosco/fusion-provider-aws) workspace. To add a
+resource kind, add a variant to `Resource`; the engine and the diff pipeline pick it up
+automatically.
 
 ```blood
 pub enum Resource {
@@ -36,7 +37,7 @@ pub enum Resource {
         reg: str,
         versioning: Option<str> = Option.None,          // "Enabled" | "Suspended"
         lifecycle: Option<Vec<LifecycleRule>> = Option.None,
-        policy: Option<str> = Option.None,              // raw JSON policy document
+        policy: Option<PolicyDocument> = Option.None,   // typed policy document
         encryption: Option<str> = Option.None,          // "AES256" | "aws:kms"
         kms_key_id: Option<str> = Option.None,          // required for "aws:kms"
         tags: Option<Vec<Tag>> = Option.None,
@@ -48,6 +49,13 @@ pub enum Resource {
 
 **Every field is optional except `name` and `reg`.** `Option.None` serializes to JSON
 `null`. Only the fields you set are sent to the cloud.
+
+**Policies are typed, not raw JSON.** `policy` (and a role's `assume_role_policy`) are
+`PolicyDocument { version, statements: [PolicyStatement { effect, actions, resources,
+aws_principal?, service_principal? }] }` — the provider serialises and structurally
+validates them. A `role/<name>` value in `aws_principal` (and `{account}` anywhere) is
+resolved to a real ARN by the provider at apply time. Beyond `Bucket`, the AWS schema
+adds `IamRole { name, assume_role_policy, policy, path }`.
 
 Every resource must derive three functions (the model package provides these; a new
 variant adds one `match` arm each):
@@ -68,7 +76,7 @@ what a "bucket" is.
 `stamp()` produces `Stamped`, the only record the config emits and the engine carries:
 
 ```json
-{ "id": "bucket:my-bucket", "provider": "aws", "config": "{ … }" }
+{ "id": "bucket:my-bucket", "provider": "aws/s3", "config": "{ … }" }
 ```
 
 - `id`, `provider`: plain strings.
@@ -131,7 +139,10 @@ fusion plan ./fusion-config
 
 ## 5. Plugin contract
 
-A plugin is a standalone executable that speaks a three-op protocol. It receives the op
+A plugin is a standalone executable that speaks a three-op protocol. **One binary per
+resource kind** — `provider` is `<vendor>/<resource>` (e.g. `aws/s3`, `aws/iam`), and each
+resolution maps to its own binary, so an app that only uses S3 never loads the IAM binary.
+It receives the op
 and the resource's `config` **as two argv arguments** (not stdin) and answers with **one
 JSON line on stdout**.
 
@@ -229,7 +240,8 @@ not a global home). It is an append-only chain of **content-addressed snapshots*
 name → binary path:
 
 ```json
-[ { "name": "aws", "bin": "/home/me/fusion-provider-aws/aws-provider" } ]
+[ { "name": "aws/s3",  "bin": "/home/me/fusion-provider-aws/s3-provider" },
+  { "name": "aws/iam", "bin": "/home/me/fusion-provider-aws/iam-provider" } ]
 ```
 
 ---
@@ -238,8 +250,9 @@ name → binary path:
 
 1. **Declare** resources as typed values (`model.Resource.<Kind> { … }`); `@derive(std.Json)`.
 2. **Emit** a JSON array of `{id, provider, config}` where `config` is `std.json.encode(Resource)`.
-3. **Implement** a plugin binary answering `exists` / `apply` / `destroy` on `<op> <config-json>`,
-   one JSON line back: `{ok, exists, output, why}`.
+3. **Implement** one plugin binary per resource kind (`provider` = `<vendor>/<resource>`, e.g.
+   `aws/s3`), answering `exists` / `apply` / `destroy` on `<op> <config-json>`, one JSON
+   line back: `{ok, exists, output, why}`.
 4. **Diffs are automatic** — the engine does them from the JSON `config`. Do nothing.
 5. **State is a record, not a source of truth.** Config leads; engine follows.
 6. **Idempotent apply, read-only exists, side-effect-free.** Credentials out of the wire.
