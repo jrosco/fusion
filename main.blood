@@ -263,12 +263,14 @@ fn prune_history(retention: u64) needs { std.sys.Fs } fails { std.sys.IoError, s
     let dir = states_dir()
     let cur = read_head()?
     let depth: u64 = 0
-    while !cur.is_empty() && depth < retention {
+    while !cur.is_empty() && depth < retention && std.sys.Fs.exists("$dir/$cur.json")? {
         let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
         cur = snap.parent.clone()
         depth += 1
     }
-    while !cur.is_empty() {
+    // Stop at a missing snapshot (e.g. the dangling parent left by an earlier prune)
+    // rather than erroring on the read.
+    while !cur.is_empty() && std.sys.Fs.exists("$dir/$cur.json")? {
         let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
         std.sys.Fs.remove("$dir/$cur.json") catch { std.sys.IoError { .. } => () }
         cur = snap.parent.clone()
@@ -322,6 +324,9 @@ fn plan_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.
 fn apply_run(desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let state = read_state()?
     let p = compute_plan(desired, state)
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
+        return "no changes — state matches config\n"
+    }
 
     // Resources we've never tracked that already exist in the cloud: adopting them is a
     // takeover of someone/something else's resource, so surface it before writing state.
@@ -571,7 +576,7 @@ test "read_retention reads fusion.json or defaults to 10" {
     }
 }
 
-test "prune_history keeps only the last N snapshots" {
+test "prune_history keeps only the last N and tolerates re-pruning" {
     provide { std.sys.MemFs } {
         let parent = ""
         let i: u64 = 0
@@ -581,7 +586,13 @@ test "prune_history keeps only the last N snapshots" {
             i += 1
         }
         prune_history(10)?
-        let chain = parent_chain(read_head()?)?
-        assert chain.len() == 10
+        assert parent_chain(read_head()?)?.len() == 10
+
+        // add one more and re-prune — the dangling parent left by the first prune must
+        // not turn into an I/O error
+        let stack: Vec<Resource> = [Resource { id: "extra", provider: "aws", config: "{}" }]
+        let _ = write_snapshot(stack, read_head()?)?
+        prune_history(10)?
+        assert parent_chain(read_head()?)?.len() == 10
     }
 }
