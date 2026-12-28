@@ -791,14 +791,30 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             std.sys.Stdio.write_out(usage())?
             1
 } else if args[0] == "plan" {
-            let stacks = load_stacks(config_of(args))?
-            let name = select_stack(stacks, stack_of(args))?
+            let first = stack_of(args)
+            let config = match first {
+                .Some(p) if std.text.contains(p, "/") => p,
+                _ => config_of(args),
+            }
+            let stacks = load_stacks(config)?
+            let name = match first {
+                .Some(n) if !std.text.contains(n, "/") => select_stack(stacks, .Some(n))?,
+                _ => select_stack(stacks, .None)?,
+            }
             let desired = find_resources(stacks, name)?
             std.sys.Stdio.write_out(plan_run(name, desired)?)?
             0
         } else if args[0] == "apply" {
-            let stacks = load_stacks(config_of(args))?
-            let name = select_stack(stacks, stack_of(args))?
+            let first = stack_of(args)
+            let config = match first {
+                .Some(p) if std.text.contains(p, "/") => p,
+                _ => config_of(args),
+            }
+            let stacks = load_stacks(config)?
+            let name = match first {
+                .Some(n) if !std.text.contains(n, "/") => select_stack(stacks, .Some(n))?,
+                _ => select_stack(stacks, .None)?,
+            }
             let desired = find_resources(stacks, name)?
             let auto_apply = has_flag(args, "--auto-apply")
             let auto_import = has_flag(args, "--auto-import")
