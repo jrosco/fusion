@@ -8,7 +8,8 @@ JSON protocol over stdio. The engine has no idea what a "bucket" is.
 
 State is **content-addressed**: every apply writes an immutable, hash-addressed snapshot,
 and a single `HEAD` pointer marks the current one. Rollback is moving the pointer; audit is
-walking the parent chain.
+walking the parent chain. State lives in `.iac-state/` inside your app directory (co-located
+with your config).
 
 ## Install a provider
 

@@ -31,9 +31,11 @@ fn sha256_hex(data: [u8]) -> str {
     std.text.to_hex(std.crypto.sha256(data).to_vec())
 }
 
-fn states_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "."
-    "$home/.iac/states"
+// State is per-app: it lives in the current directory (the app folder that holds
+// config.blood), not in a global home — so state is portable with the app. Plugins stay
+// global (below).
+fn states_dir() -> str {
+    ".iac-state"
 }
 
 fn plugins_dir() -> str needs { std.sys.Env } {
@@ -41,7 +43,7 @@ fn plugins_dir() -> str needs { std.sys.Env } {
     "$home/.iac/plugins"
 }
 
-fn lock_path() -> str needs { std.sys.Env } {
+fn lock_path() -> str {
     let dir = states_dir()
     "$dir/.lock"
 }
@@ -182,14 +184,14 @@ struct Snapshot {
     stack: Vec<Resource>,
 }
 
-fn read_head() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+fn read_head() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let dir = states_dir()
     let path = "$dir/HEAD"
     if !std.sys.Fs.exists(path)? { return "" }
     std.sys.Fs.read_text(path)?
 }
 
-fn read_state() -> Vec<Resource> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn read_state() -> Vec<Resource> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let hash = read_head()?
     if hash.is_empty() { return [] }
     let dir = states_dir()
@@ -197,7 +199,7 @@ fn read_state() -> Vec<Resource> needs { std.sys.Fs, std.sys.Env } fails { std.s
     snap.stack
 }
 
-fn write_snapshot(stack: Vec<Resource>, parent: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+fn write_snapshot(stack: Vec<Resource>, parent: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = states_dir()
     std.sys.Fs.make_dir_all(dir)?
     let snap = Snapshot { schema: 1, parent: parent.clone(), stack: stack.clone() }
@@ -277,7 +279,7 @@ fn destroy_run() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails
     "destroyed (state -> $new_hash)\n$out"
 }
 
-fn show_run() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn show_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let hash = read_head()?
     if hash.is_empty() {
         return "no state yet — run `iac apply` first\n"
@@ -294,7 +296,7 @@ fn show_run() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, 
     out
 }
 
-fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dir = states_dir()
     let chain = []
     let cur = tip.clone()
@@ -308,7 +310,7 @@ fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { 
     chain
 }
 
-fn rollback_run() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn rollback_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let hash = read_head()?
     if hash.is_empty() {
         return "no state to roll back\n"
