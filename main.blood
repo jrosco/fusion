@@ -1,4 +1,4 @@
-namespace iac
+namespace ichor
 
 // The ENGINE — schema-agnostic. A resource is opaque {id, provider, config}; the engine
 // diffs on id, routes by provider, and shells out to provider binaries over the JSON
@@ -35,12 +35,12 @@ fn sha256_hex(data: [u8]) -> str {
 // config.blood), not in a global home — so state is portable with the app. Plugins stay
 // global (below).
 fn states_dir() -> str {
-    ".iac-state"
+    ".ichor-state"
 }
 
 fn plugins_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
-    "$home/.iac/plugins"
+    "$home/.ichor/plugins"
 }
 
 fn lock_path() -> str {
@@ -67,7 +67,7 @@ fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Engi
         std.sys.IoError { .. } => fail EngineError { why: "cannot check plugin manifest" },
     }
     if !exists {
-        fail EngineError { why: "no plugins installed — run `iac plugin install <name> <path>`" }
+        fail EngineError { why: "no plugins installed — run `ichor plugin install <name> <path>`" }
     }
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => fail EngineError { why: "cannot read plugin manifest" },
@@ -117,7 +117,7 @@ fn run_provider(provider: str, op: str, config: str) -> Resp needs { std.sys.Fs,
     std.sys.arg(mut cmd, config)
     let out = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => fail EngineError { why: "provider '$provider' exited non-zero: ${output.stderr}" },
-        std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `iac plugin install $provider <path-to-binary>`)" },
+        std.sys.IoError { .. } => fail EngineError { why: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `ichor plugin install $provider <path-to-binary>`)" },
     }
     std.json.decode(out.stdout) catch {
         std.json.Bad { .. } => fail EngineError { why: "provider '$provider' returned bad JSON" },
@@ -230,7 +230,7 @@ fn load_desired(config_bin: str) -> Vec<Resource> needs { std.sys.Process } fail
 }
 
 fn config_of(args: Vec<str>) -> str {
-    if args.len() >= 2 { args[1].clone() } else { "./iac-config" }
+    if args.len() >= 2 { args[1].clone() } else { "./ichor-config" }
 }
 
 // --- commands ---------------------------------------------------------------------
@@ -290,7 +290,7 @@ fn destroy_run() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails
 fn show_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let hash = read_head()?
     if hash.is_empty() {
-        return "no state yet — run `iac apply` first\n"
+        return "no state yet — run `ichor apply` first\n"
     }
     let dir = states_dir()
     let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
@@ -333,14 +333,14 @@ fn rollback_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfo
 }
 
 fn usage() -> str {
-    let u = "iac — a shareable infra engine (providers are installed plugins)\n\n"
+    let u = "ichor — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
-    u.push("  iac plan [config-bin]      render config, diff vs state, check drift\n")
-    u.push("  iac apply [config-bin]     reconcile the cloud to config, checkpoint state\n")
-    u.push("  iac destroy                tear down every applied resource\n")
-    u.push("  iac show                   show current state + rewrite history\n")
-    u.push("  iac rollback               move the state pointer back one commit\n")
-    u.push("  iac plugin install N PATH  register a provider binary by name\n")
+    u.push("  ichor plan [config-bin]      render config, diff vs state, check drift\n")
+    u.push("  ichor apply [config-bin]     reconcile the cloud to config, checkpoint state\n")
+    u.push("  ichor destroy                tear down every applied resource\n")
+    u.push("  ichor show                   show current state + rewrite history\n")
+    u.push("  ichor rollback               move the state pointer back one commit\n")
+    u.push("  ichor plugin install N PATH  register a provider binary by name\n")
     u
 }
 
@@ -380,23 +380,23 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         }
     } catch {
         EngineError { why } => {
-            std.sys.Stdio.eprintln("iac: $why")
+            std.sys.Stdio.eprintln("ichor: $why")
             4
         }
         std.json.Bad { .. } => {
-            std.sys.Stdio.eprintln("iac: config or state is malformed JSON")
+            std.sys.Stdio.eprintln("ichor: config or state is malformed JSON")
             2
         }
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("iac: config or state is not valid UTF-8")
+            std.sys.Stdio.eprintln("ichor: config or state is not valid UTF-8")
             3
         }
         std.sys.Nonzero { output } => {
-            std.sys.Stdio.eprintln("iac: config binary exited non-zero:\n${output.stderr}")
+            std.sys.Stdio.eprintln("ichor: config binary exited non-zero:\n${output.stderr}")
             5
         }
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("iac: I/O error")
+            std.sys.Stdio.eprintln("ichor: I/O error")
             6
         }
     }

@@ -1,5 +1,5 @@
 Package {
-    name: "iac"
+    name: "ichor"
     version: "0.1.0"
-    entry: "iac.main"
+    entry: "ichor.main"
 }
