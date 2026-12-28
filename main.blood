@@ -683,8 +683,12 @@ fn destroy_run(stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std
     if state.len() == 0 {
         return "nothing to destroy — no state\n"
     }
+    // Destroy in reverse dependency order: dependents first (remove the bucket policy
+    // before the role it references), dependencies last.
+    let ordered = order_resources(state)?
+    ordered.reverse()
     let what = "will destroy:\n"
-    for r in state {
+    for r in ordered {
         what.push("  - ${r.provider}:${r.id}\n")
         what.push(describe_params(r.config))
     }
@@ -703,7 +707,7 @@ fn destroy_run(stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std
     defer unlock_quiet(lock)
 
     let out = ""
-    for r in state {
+    for r in ordered {
         out.push(provider_destroy(r)?)
     }
     let cur = read_head(stack_name)?
@@ -1028,6 +1032,15 @@ test "order_resources infers role:<name> dependencies from config" {
     let ordered = order_resources([bucket.clone(), role.clone()])?
     assert ordered[0].id == "role:app"
     assert ordered[1].id == "bucket:b"
+}
+
+test "destroy order is reverse of apply order (dependents first)" {
+    let role = Resource { id: "role:app", provider: "aws", config: "{}" }
+    let bucket = Resource { id: "bucket:b", provider: "aws", config: "{\"Bucket\":{\"policy\":{\"statements\":[{\"aws_principal\":[\"role:app\"]}]}}}" }
+    let ordered = order_resources([bucket.clone(), role.clone()])?
+    ordered.reverse()
+    assert ordered[0].id == "bucket:b"
+    assert ordered[1].id == "role:app"
 }
 
 test "prune_history keeps only the last N and tolerates re-pruning" {
