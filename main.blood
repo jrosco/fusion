@@ -9,6 +9,7 @@ struct Resource {
     id: str,
     provider: str,
     config: str,
+    depends_on: Vec<str> = [],
 }
 
 // A named stack — the config's unit of declaration. `load_stacks` decodes what the
@@ -197,6 +198,38 @@ fn compute_plan(desired: Vec<Resource>, applied: Vec<Resource>) -> Plan {
         if find_by_id(desired, r.id) is .None { remove.push(r.clone()) }
     }
     Plan { add, change, remove, drift: [] }
+}
+
+// Order resources so dependencies apply first. Fails with a clear error if a resource
+// names a dependency that isn't in the config (e.g. a bucket policy referencing a role
+// that was commented out) — before anything is created.
+fn order_resources(resources: Vec<Resource>) -> Vec<Resource> fails { EngineError } {
+    for r in resources {
+        for d in r.depends_on {
+            if find_by_id(resources, d) is .None {
+                fail EngineError { why: "${r.id} depends on '$d', which is not in the config\n" }
+            }
+        }
+    }
+    let sorted: Vec<Resource> = []
+    let remaining = resources.clone()
+    while remaining.len() > 0 {
+        let progressed = false
+        let next: Vec<Resource> = []
+        for r in remaining {
+            let ready = true
+            for d in r.depends_on {
+                if find_by_id(sorted, d) is .None { ready = false }
+            }
+            if ready { sorted.push(r.clone()); progressed = true }
+            else { next.push(r.clone()) }
+        }
+        if !progressed {
+            fail EngineError { why: "dependency cycle detected\n" }
+        }
+        remaining = next
+    }
+    sorted
 }
 
 // --- parameter-level diff ---------------------------------------------------------
@@ -538,6 +571,7 @@ fn config_of(args: Vec<str>) -> str {
 // --- commands ---------------------------------------------------------------------
 
 fn plan_run(stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let desired = order_resources(desired)?
     let state = read_state(stack_name)?
     let p = compute_plan(desired, state)
     for r in state {
@@ -547,6 +581,7 @@ fn plan_run(stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, 
 }
 
 fn apply_run(stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let desired = order_resources(desired)?
     let state = read_state(stack_name)?
     let p = compute_plan(desired, state)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
@@ -927,6 +962,23 @@ test "read_retention reads fusion.json or defaults to 10" {
         std.sys.write_text("fusion.json", "{\"state_retention\": 5}") catch { std.sys.IoError { .. } => () }
         assert read_retention() == 5
     }
+}
+
+test "order_resources sorts dependencies first and rejects missing deps" {
+    let a = Resource { id: "a", provider: "aws", config: "{}" }
+    let b = Resource { id: "b", provider: "aws", config: "{}", depends_on: ["a"] }
+    let ordered = order_resources([b.clone(), a.clone()])?
+    assert ordered[0].id == "a"
+    assert ordered[1].id == "b"
+
+    let c = Resource { id: "c", provider: "aws", config: "{}", depends_on: ["missing"] }
+    let failed = try {
+        order_resources([c])?
+        false
+    } catch {
+        EngineError { .. } => true,
+    }
+    assert failed
 }
 
 test "prune_history keeps only the last N and tolerates re-pruning" {
