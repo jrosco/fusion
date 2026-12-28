@@ -200,19 +200,60 @@ fn compute_plan(desired: Vec<Resource>, applied: Vec<Resource>) -> Plan {
     Plan { add, change, remove, drift: [] }
 }
 
-// Order resources so dependencies apply first. Fails with a clear error if a resource
-// names a dependency that isn't in the config (e.g. a bucket policy referencing a role
-// that was commented out) — before anything is created.
+// Collect `role:<name>` references from a resource's config JSON. These are the fusion
+// convention for "this policy names a role", and the role's id is `role:<name>` — so each
+// reference is an implicit dependency on that resource.
+fn collect_role_refs(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .Str { value } => if std.text.starts_with(value, "role:") { out.push(value.clone()) },
+        .List { items } => {
+            let i: u64 = 0
+            while i < std.buf.len(items) {
+                let sub = collect_role_refs(std.buf.get(items, i).clone())
+                for r in sub { out.push(r.clone()) }
+                i += 1
+            }
+        }
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < std.buf.len(values) {
+                let sub = collect_role_refs(std.buf.get(values, i).clone())
+                for r in sub { out.push(r.clone()) }
+                i += 1
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+fn role_refs(config: str) -> Vec<str> {
+    let v = std.json.Value.parse(config) catch { std.json.Bad { .. } => return [] }
+    collect_role_refs(v)
+}
+
+// Order resources so dependencies apply first. Dependencies are the explicit `depends_on`
+// plus any `role:<name>` references inferred from the config. Fails with a clear error if
+// a dependency isn't in the config (e.g. a bucket policy referencing a role that was
+// commented out) — before anything is created.
 fn order_resources(resources: Vec<Resource>) -> Vec<Resource> fails { EngineError } {
+    let effective: Vec<Resource> = []
     for r in resources {
+        let deps: Vec<str> = []
+        for d in r.depends_on { deps.push(d.clone()) }
+        for ref in role_refs(r.config) { deps.push(ref.clone()) }
+        effective.push(Resource { id: r.id.clone(), provider: r.provider.clone(), config: r.config.clone(), depends_on: deps })
+    }
+    for r in effective {
         for d in r.depends_on {
-            if find_by_id(resources, d) is .None {
+            if find_by_id(effective, d) is .None {
                 fail EngineError { why: "${r.id} depends on '$d', which is not in the config\n" }
             }
         }
     }
     let sorted: Vec<Resource> = []
-    let remaining = resources.clone()
+    let remaining = effective.clone()
     while remaining.len() > 0 {
         let progressed = false
         let next: Vec<Resource> = []
@@ -979,6 +1020,14 @@ test "order_resources sorts dependencies first and rejects missing deps" {
         EngineError { .. } => true,
     }
     assert failed
+}
+
+test "order_resources infers role:<name> dependencies from config" {
+    let role = Resource { id: "role:app", provider: "aws", config: "{}" }
+    let bucket = Resource { id: "bucket:b", provider: "aws", config: "{\"Bucket\":{\"policy\":{\"statements\":[{\"aws_principal\":[\"role:app\"]}]}}}" }
+    let ordered = order_resources([bucket.clone(), role.clone()])?
+    assert ordered[0].id == "role:app"
+    assert ordered[1].id == "bucket:b"
 }
 
 test "prune_history keeps only the last N and tolerates re-pruning" {
