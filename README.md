@@ -11,6 +11,10 @@ and a single `HEAD` pointer marks the current one. Rollback is moving the pointe
 walking the parent chain. State lives in `.fusion-state/` inside your app directory (co-located
 with your config).
 
+> **Building a config or a plugin?** Start with the **[Protocol & Contract](PROTOCOL.md)** —
+> the one spec that defines the resource model, the wire format, the plugin protocol, and the
+> state rules.
+
 ## Install a provider
 
 ```console
