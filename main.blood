@@ -31,6 +31,23 @@ fn sha256_hex(data: [u8]) -> str {
     std.text.to_hex(std.crypto.sha256(data).to_vec())
 }
 
+fn read_line() -> str needs { std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    let got = try {
+        reader.next_line()?
+    } catch {
+        _ => return "",
+    }
+    got ?? ""
+}
+
+// Ask a y/N question; EOF (non-interactive) or anything but "y"/"yes" answers no.
+fn confirm(prompt: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(prompt) catch { std.sys.IoError { .. } => () }
+    let a = read_line()
+    a == "y" || a == "Y" || a == "yes" || a == "Yes"
+}
+
 // State is per-app: it lives in the current directory (the app folder that holds
 // config.blood), not in a global home — so state is portable with the app. Plugins stay
 // global (below).
@@ -229,8 +246,26 @@ fn load_desired(config_bin: str) -> Vec<Resource> needs { std.sys.Process } fail
     std.json.decode(out.stdout)?
 }
 
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == name { return true }
+        i += 1
+    }
+    false
+}
+
+// The config binary is the first positional arg; flags (--auto-*) are skipped.
 fn config_of(args: Vec<str>) -> str {
-    if args.len() >= 2 { args[1].clone() } else { "./fusion-config" }
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a != "--auto-apply" && a != "--auto-import" {
+            return a
+        }
+        i += 1
+    }
+    "./fusion-config"
 }
 
 // --- commands ---------------------------------------------------------------------
@@ -244,9 +279,36 @@ fn plan_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.
     render_plan(p)
 }
 
-fn apply_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    std.sys.Fs.make_dir_all(states_dir())?
+fn apply_run(desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let state = read_state()?
+    let p = compute_plan(desired, state)
+
+    // Resources we've never tracked that already exist in the cloud: adopting them is a
+    // takeover of someone/something else's resource, so surface it before writing state.
+    let existing: Vec<Resource> = []
+    for r in p.add {
+        if provider_exists(r)? { existing.push(r.clone()) }
+    }
+
+    let preview = render_plan(p)
+    if existing.len() > 0 {
+        preview.push("\nalready exist in the cloud (not in state) — would be imported:\n")
+        for r in existing { preview.push("  ! ${r.provider}:${r.id}\n") }
+    }
+    std.sys.Stdio.write_out(preview)?
+
+    if existing.len() > 0 && !auto_import {
+        if !confirm("import these into state (take control)? [y/N] ") {
+            return "aborted — pre-existing resources not imported (pass --auto-import to adopt)\n"
+        }
+    }
+    if !auto_apply {
+        if !confirm("apply these changes? [y/N] ") {
+            return "aborted — nothing applied\n"
+        }
+    }
+
+    std.sys.Fs.make_dir_all(states_dir())?
     let lock = lock_path()
     if std.sys.Fs.exists(lock)? {
         return "refusing to apply: another apply is in progress\n"
@@ -268,9 +330,23 @@ fn apply_run(desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std
     "applied -> $new_hash\n$out"
 }
 
-fn destroy_run() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+fn destroy_run(auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     std.sys.Fs.make_dir_all(states_dir())?
     let state = read_state()?
+    if state.len() == 0 {
+        return "nothing to destroy — no state\n"
+    }
+    let what = "will destroy:\n"
+    for r in state {
+        what.push("  - ${r.provider}:${r.id}\n")
+    }
+    std.sys.Stdio.write_out(what)?
+    if !auto_apply {
+        if !confirm("destroy these resources? [y/N] ") {
+            return "aborted — nothing destroyed\n"
+        }
+    }
+
     let lock = lock_path()
     if std.sys.Fs.exists(lock)? {
         return "refusing to destroy: another apply is in progress\n"
@@ -335,12 +411,15 @@ fn rollback_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfo
 fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
-    u.push("  fusion plan [config-bin]      render config, diff vs state, check drift\n")
-    u.push("  fusion apply [config-bin]     reconcile the cloud to config, checkpoint state\n")
-    u.push("  fusion destroy                tear down every applied resource\n")
-    u.push("  fusion show                   show current state + rewrite history\n")
-    u.push("  fusion rollback               move the state pointer back one commit\n")
-    u.push("  fusion plugin install N PATH  register a provider binary by name\n")
+    u.push("  fusion plan [config-bin]       render config, diff vs state, check drift\n")
+    u.push("  fusion apply [config-bin]      reconcile the cloud to config, checkpoint state\n")
+    u.push("  fusion destroy                 tear down every applied resource\n")
+    u.push("  fusion show                    show current state + rewrite history\n")
+    u.push("  fusion rollback                move the state pointer back one commit\n")
+    u.push("  fusion plugin install N PATH   register a provider binary by name\n")
+    u.push("\nflags:\n")
+    u.push("  --auto-apply    run apply/destroy without confirming\n")
+    u.push("  --auto-import   adopt pre-existing cloud resources without asking\n")
     u
 }
 
@@ -360,10 +439,13 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             0
         } else if args[0] == "apply" {
             let desired = load_desired(config_of(args))?
-            std.sys.Stdio.write_out(apply_run(desired)?)?
+            let auto_apply = has_flag(args, "--auto-apply")
+            let auto_import = has_flag(args, "--auto-import")
+            std.sys.Stdio.write_out(apply_run(desired, auto_apply, auto_import)?)?
             0
         } else if args[0] == "destroy" {
-            std.sys.Stdio.write_out(destroy_run()?)?
+            let auto_apply = has_flag(args, "--auto-apply")
+            std.sys.Stdio.write_out(destroy_run(auto_apply)?)?
             0
         } else if args[0] == "show" {
             std.sys.Stdio.write_out(show_run()?)?
@@ -415,4 +497,23 @@ test "compute_plan diffs opaque resources by id" {
     assert p.add.len() == 1 && p.add[0].id == "a"
     assert p.change.len() == 1 && p.change[0].id == "b"
     assert p.remove.len() == 1 && p.remove[0].id == "c"
+}
+
+test "has_flag finds --auto-* after the command" {
+    let a: Vec<str> = ["apply", "./cfg", "--auto-apply"]
+    assert has_flag(a, "--auto-apply")
+    assert !has_flag(a, "--auto-import")
+    let d: Vec<str> = ["destroy", "--auto-apply"]
+    assert has_flag(d, "--auto-apply")
+}
+
+test "config_of returns the first positional, skipping flags" {
+    let a: Vec<str> = ["apply"]
+    assert config_of(a) == "./fusion-config"
+    let b: Vec<str> = ["apply", "./my-config"]
+    assert config_of(b) == "./my-config"
+    let c: Vec<str> = ["apply", "--auto-apply", "./my-config"]
+    assert config_of(c) == "./my-config"
+    let e: Vec<str> = ["apply", "--auto-import", "--auto-apply"]
+    assert config_of(e) == "./fusion-config"
 }
