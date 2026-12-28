@@ -165,9 +165,14 @@ fn find_by_id(resources: Vec<Resource>, id: str) -> Option<Resource> {
     .None
 }
 
+struct Change {
+    before: Resource,
+    after: Resource,
+}
+
 struct Plan {
     add: Vec<Resource>,
-    change: Vec<Resource>,
+    change: Vec<Change>,
     remove: Vec<Resource>,
     drift: Vec<Resource>,
 }
@@ -179,7 +184,7 @@ fn compute_plan(desired: Vec<Resource>, applied: Vec<Resource>) -> Plan {
     for r in desired {
         match find_by_id(applied, r.id) {
             .None => add.push(r.clone()),
-            .Some(a) => if a != r { change.push(r.clone()) },
+            .Some(a) => if a != r { change.push(Change { before: a, after: r.clone() }) },
         }
     }
     for r in applied {
@@ -188,15 +193,108 @@ fn compute_plan(desired: Vec<Resource>, applied: Vec<Resource>) -> Plan {
     Plan { add, change, remove, drift: [] }
 }
 
+// --- parameter-level diff ---------------------------------------------------------
+
+// A resource's `config` is `std.json.encode(Resource)`: a single-key object
+// `{"Bucket": {...}}` whose inner keys are the resource's parameters. The engine diffs
+// those JSON keys generically, so every provider gets field-level diffs for free — the
+// strict standard is simply "config = a JSON object whose keys are the parameters".
+fn unwrap_body(config: str) -> Option<std.json.Value> {
+    let v = std.json.Value.parse(config) catch { std.json.Bad { .. } => return .None }
+    match v {
+        .Object { values, .. } => if std.buf.len(values) > 0 { .Some(std.buf.get(values, 0).clone()) } else { .None },
+        _ => .None,
+    }
+}
+
+// Look up a key in an object Value, returning Null when absent.
+fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    std.json.Value.get(obj, key) catch { _ => .Null }
+}
+
+fn has_key(obj: std.json.Value, key: str) -> bool {
+    let _ = std.json.Value.get(obj, key) catch { _ => return false }
+    true
+}
+
+// Render `field: old -> new` for every parameter that changed (added shows `null ->`,
+// removed shows `-> null`).
+fn diff_config(before: str, after: str) -> str {
+    let b = unwrap_body(before) ?? .Null
+    let a = unwrap_body(after) ?? .Null
+    let out = ""
+    match a {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < std.buf.len(keys) {
+                let k = std.buf.get(keys, i).clone()
+                let nv = std.buf.get(values, i).clone()
+                let ov = field(b, k)
+                if std.json.Value.encode(ov) != std.json.Value.encode(nv) {
+                    out.push("    $k: ${std.json.Value.encode(ov)} -> ${std.json.Value.encode(nv)}\n")
+                }
+                i += 1
+            }
+        }
+        _ => (),
+    }
+    match b {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < std.buf.len(keys) {
+                let k = std.buf.get(keys, i).clone()
+                let ov = std.buf.get(values, i).clone()
+                if !has_key(a, k) {
+                    out.push("    $k: ${std.json.Value.encode(ov)} -> null\n")
+                }
+                i += 1
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+// List a resource's parameters as `field: value`, for describing what an add/remove
+// creates or deletes.
+fn describe_params(config: str) -> str {
+    let body = unwrap_body(config) ?? .Null
+    let out = ""
+    match body {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < std.buf.len(keys) {
+                let k = std.buf.get(keys, i).clone()
+                let v = std.buf.get(values, i).clone()
+                out.push("    $k: ${std.json.Value.encode(v)}\n")
+                i += 1
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
 fn render_plan(p: Plan) -> str {
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 && p.drift.len() == 0 {
         return "no changes — state matches config\n"
     }
     let out = ""
-    for r in p.add { out.push("+ ${r.provider}:${r.id}\n") }
-    for r in p.change { out.push("~ ${r.provider}:${r.id}\n") }
-    for r in p.remove { out.push("- ${r.provider}:${r.id}\n") }
-    for r in p.drift { out.push("! drift  ${r.provider}:${r.id} (missing from cloud)\n") }
+    for r in p.add {
+        out.push("+ ${r.provider}:${r.id}\n")
+        out.push(describe_params(r.config))
+    }
+    for c in p.change {
+        out.push("~ ${c.after.provider}:${c.after.id}\n")
+        out.push(diff_config(c.before.config, c.after.config))
+    }
+    for r in p.remove {
+        out.push("- ${r.provider}:${r.id}\n")
+        out.push(describe_params(r.config))
+    }
+    for r in p.drift {
+        out.push("! drift  ${r.provider}:${r.id} (missing from cloud)\n")
+    }
     out
 }
 
@@ -385,6 +483,7 @@ fn destroy_run(auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys
     let what = "will destroy:\n"
     for r in state {
         what.push("  - ${r.provider}:${r.id}\n")
+        what.push(describe_params(r.config))
     }
     std.sys.Stdio.write_out(what)?
     if !auto_apply {
@@ -545,8 +644,18 @@ test "compute_plan diffs opaque resources by id" {
     ]
     let p = compute_plan(desired, applied)
     assert p.add.len() == 1 && p.add[0].id == "a"
-    assert p.change.len() == 1 && p.change[0].id == "b"
+    assert p.change.len() == 1 && p.change[0].after.id == "b"
     assert p.remove.len() == 1 && p.remove[0].id == "c"
+}
+
+test "diff_config renders changed fields, omits unchanged" {
+    let before = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Enabled\",\"tags\":null}}"
+    let after = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Suspended\",\"tags\":[{\"k\":\"v\"}]}}"
+    let d = diff_config(before, after)
+    assert d.contains("versioning:")
+    assert d.contains("tags:")
+    assert !d.contains("name:")
+    assert !d.contains("reg:")
 }
 
 test "has_flag finds --auto-* after the command" {
