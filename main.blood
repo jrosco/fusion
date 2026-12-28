@@ -588,7 +588,7 @@ fn destroy_run(auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys
     "destroyed (state -> $new_hash)\n$out"
 }
 
-fn show_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn show_state() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let hash = read_head()?
     if hash.is_empty() {
         return "no state yet — run `fusion apply` first\n"
@@ -603,6 +603,36 @@ fn show_run() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed
         out.push("  ${r.provider}:${r.id}\n")
     }
     out
+}
+
+// Diff a past snapshot (by hash) against HEAD — "what changed since that commit". The
+// hashes come from `fusion show`'s history line.
+fn show_diff(hash: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = states_dir()
+    let head = read_head()?
+    if head.is_empty() {
+        return "no state yet — run `fusion apply` first\n"
+    }
+    if !std.sys.Fs.exists("$dir/$hash.json")? {
+        return "unknown snapshot '$hash' — run `fusion show` to list history hashes\n"
+    }
+    let from: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
+    let to: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+    let p = compute_plan(to.stack, from.stack)
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
+        return "diff $hash -> $head: no changes\n"
+    }
+    let out = "diff $hash -> $head\n"
+    out.push(render_plan(p))
+    out
+}
+
+fn show_run(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() >= 2 {
+        show_diff(args[1].clone())?
+    } else {
+        show_state()?
+    }
 }
 
 fn parent_chain(tip: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -642,7 +672,7 @@ fn usage() -> str {
     u.push("  fusion plan [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy                 tear down every applied resource\n")
-    u.push("  fusion show                    show current state + rewrite history\n")
+    u.push("  fusion show [hash]             show state + history; with a hash, diff it to HEAD\n")
     u.push("  fusion rollback                move the state pointer back one commit\n")
     u.push("  fusion plugin install N PATH   register a provider binary by name\n")
     u.push("\nflags:\n")
@@ -676,7 +706,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             std.sys.Stdio.write_out(destroy_run(auto_apply)?)?
             0
         } else if args[0] == "show" {
-            std.sys.Stdio.write_out(show_run()?)?
+            std.sys.Stdio.write_out(show_run(args)?)?
             0
         } else if args[0] == "rollback" {
             std.sys.Stdio.write_out(rollback_run()?)?
