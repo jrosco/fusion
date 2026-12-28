@@ -1,5 +1,5 @@
 Package {
-    name: "ichor"
+    name: "fusion"
     version: "0.1.0"
-    entry: "ichor.main"
+    entry: "fusion.main"
 }

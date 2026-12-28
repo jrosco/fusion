@@ -1,4 +1,4 @@
-# ichor
+# fusion
 
 A shareable, schema-agnostic infrastructure-as-code engine.
 
@@ -8,30 +8,30 @@ JSON protocol over stdio. The engine has no idea what a "bucket" is.
 
 State is **content-addressed**: every apply writes an immutable, hash-addressed snapshot,
 and a single `HEAD` pointer marks the current one. Rollback is moving the pointer; audit is
-walking the parent chain. State lives in `.ichor-state/` inside your app directory (co-located
+walking the parent chain. State lives in `.fusion-state/` inside your app directory (co-located
 with your config).
 
 ## Install a provider
 
 ```console
-ichor plugin install aws ./aws-provider
+fusion plugin install aws ./aws-provider
 ```
 
 ## Usage
 
 ```console
-ichor plan   [config-bin]   # render config, diff vs state, check drift
-ichor apply  [config-bin]   # reconcile the cloud to config, checkpoint state
-ichor destroy               # tear down every applied resource
-ichor show                  # current state + rollback history
-ichor rollback              # move the state pointer back one commit
+fusion plan   [config-bin]   # render config, diff vs state, check drift
+fusion apply  [config-bin]   # reconcile the cloud to config, checkpoint state
+fusion destroy               # tear down every applied resource
+fusion show                  # current state + rollback history
+fusion rollback              # move the state pointer back one commit
 ```
 
 ## Building
 
 ```console
-blood build ichor.main -o ./ichor
+blood build fusion.main -o ./fusion
 ```
 
 Written in [Blood](https://github.com/anomalyco/blood). Providers live in separate repos,
-e.g. [ichor-provider-aws](https://github.com/jrosco/ichor-provider-aws).
+e.g. [fusion-provider-aws](https://github.com/jrosco/fusion-provider-aws).
