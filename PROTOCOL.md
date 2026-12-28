@@ -147,11 +147,14 @@ and the resource's `config` **as two argv arguments** (not stdin) and answers wi
 JSON line on stdout**.
 
 ```
-<plugin> <op> <config-json>
+<plugin> <op> <config-json> [<previous-config-json>]
 ```
 
 `<op>` is one of `exists`, `apply`, `destroy`. `<config-json>` is the `config` field
-from `Stamped` (the JSON-encoded resource body).
+from `Stamped` (the JSON-encoded resource body). For `apply`, the engine also passes
+`<previous-config-json>` — the resource's config from the last applied snapshot — so the
+provider can apply only the sub-resources that changed (diff-aware apply). It is absent
+on the first apply of a resource.
 
 **Response** — one line, this shape (all fields optional, defaults shown):
 
