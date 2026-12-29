@@ -761,10 +761,6 @@ fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_app
     }
 
     let lock = lock_path(backend, stack_name)?
-    if std.sys.Fs.exists(lock)? {
-        return "refusing to roll back: another apply is in progress\n"
-    }
-    std.sys.write_text(lock, "locked")?
     defer unlock_quiet(backend, lock)
 
     let out = ""
