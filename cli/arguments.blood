@@ -104,7 +104,7 @@ priv fn usage() -> str {
     u
 }
 
-priv fn dispatch() -> u8 needs { Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
         let options = parse_options(std.os.args())?
         let args = options.args.clone()

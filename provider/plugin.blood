@@ -46,7 +46,7 @@ priv enum Installation {
     Negotiate,
 }
 
-priv fn plugin_install(name: str, bin: str, mode: Installation) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
+priv fn plugin_install(name: str, bin: str, mode: Installation) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
     // Reject a bad target up front — the #1 footgun is passing the clone *directory*
     // (trailing slash) instead of the built binary.
     let st = std.sys.Fs.stat(bin) catch {

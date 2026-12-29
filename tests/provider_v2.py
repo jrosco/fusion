@@ -7,6 +7,8 @@ import sys
 import time
 
 root = Path(os.environ['CLOUD'])
+if sys.argv[1] != 'metadata':
+    assert sys.argv.pop(1) == 'v2'
 operation = sys.argv[1]
 with (root/'v2.calls').open('a') as log:
     print(operation, file=log)
@@ -19,6 +21,8 @@ def reply(**fields):
 
 if os.getenv('SLOW') == operation:
     time.sleep(5)
+if os.getenv('TRANSIENT') == operation and (root/'v2.calls').read_text().splitlines().count(operation) == 1:
+    reply(ok=False, error=dict(code='Retry', message='transient', retryable=True))
 if os.getenv('ERROR_OP') == operation:
     reply(ok=False, error=dict(code='Busy', message='try later', retryable=True))
 if operation == 'metadata':
@@ -65,6 +69,10 @@ if operation == 'apply':
     if len(sys.argv) == 4:
         assert json.loads(sys.argv[3]) == json.loads(path.read_text())
     path.write_text(json.dumps(config))
+    if os.getenv('UNCERTAIN') == 'timeout':
+        time.sleep(5)
+    if os.getenv('UNCERTAIN') == 'malformed':
+        reply()
     reply(outputs=outputs)
 if operation == 'destroy':
     path.unlink(missing_ok=True)

@@ -4,7 +4,7 @@ priv service Client {
     fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
 }
 
-priv fn run_provider(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+priv fn run_provider(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = installed_plugin(provider)?
     if operation == "metadata" {
@@ -13,9 +13,7 @@ priv fn run_provider(resource: Resource, operation: str, config: str, previous: 
         return negotiate(provider, plugin.bin)?
     }
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    let response = invoke(plugin, operation, config, previous)?
-    if response.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider $operation protocol mismatch" } }
-    response
+    invoke(plugin, operation, config, previous)?
 }
 
 priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {

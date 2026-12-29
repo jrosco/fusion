@@ -451,4 +451,61 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertIn('missing',self.cli('refresh','dev','--auto-apply',ok=False))
         self.assertEqual(self.snapshot(),snap)
 
+    def test_uncertain_timeout(self):
+        self.install_v2()
+        (self.root/'fusion.json').write_text('{"provider_timeout_ms":400}')
+        msg = self.apply(ok=False,UNCERTAIN='timeout')
+        self.assertIn('timeout', msg)
+        self.assertIn('[recovery]',msg)
+        self.assertTrue((self.root/'object-parent').exists())
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_uncertain_outputs(self):
+        self.install_v2()
+        self.assertIn('[recovery]',self.apply(ok=False,UNCERTAIN='malformed'))
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+
+    def test_mixed_versions(self):
+        self.install_v2()
+        self.cli('plugin','install','legacy',self.root/'provider')
+        self.desired(P, dict(C,provider='legacy'))
+        self.apply()
+        self.assertEqual(self.calls(),['apply child'])
+        self.assertIn('no changes',self.apply())
+        self.assertIn('requires v2',self.cli('refresh','dev','--auto-apply',ok=False))
+        self.cli('destroy','dev','--auto-apply')
+        self.assertEqual(self.snapshot()['stack'],[])
+
+    def test_upgrade_legacy_state(self):
+        self.desired(P)
+        self.apply()
+        base = self.root/'.fusion-state/dev'
+        old = self.snapshot()
+        for item in old['stack']:
+            del item['outputs'], item['protocol']
+        (base/((base/'HEAD').read_text()+'.json')).write_text(json.dumps(old))
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.apply()
+        self.assertEqual(self.snapshot()['schema'],2)
+        self.assertNotIn('apply',self.operations())
+
+    def test_automatic_adoption(self):
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.apply(ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+        self.cli('apply','dev','--auto-import','--auto-apply')
+        self.assertEqual(self.snapshot()['stack'][0]['id'],'parent')
+        self.assertNotIn('apply',self.operations())
+
+    def test_retry_only_reads(self):
+        self.install_v2()
+        self.apply(TRANSIENT='read')
+        self.assertEqual(self.operations().count('read'),2)
+        self.apply(ok=False,ERROR_OP='plan')
+        self.assertEqual(self.operations().count('plan'),4)
+        self.assertEqual(self.operations().count('apply'),1)
+
 unittest.main()

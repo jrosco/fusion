@@ -30,7 +30,7 @@ priv fn supports(response: Response, operation: str) -> bool {
     false
 }
 
-priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Process, std.sys.Fs } fails { Error } {
+priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
     let response = invoke(PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }, "metadata", "{\"protocols\":[2]}", .None)?
     if response.protocol != 2 {
         fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}; install without --negotiate for v1" }
@@ -43,29 +43,57 @@ priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Process, std.
     response
 }
 
-priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn protocol_failure(operation: str, move message: str) -> Error {
+    if operation == "apply" || operation == "destroy" { return Error { kind: .Recovery, message } }
+    Error { kind: .Provider, message }
+}
+
+priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let name = plugin.name.clone()
     let bin = plugin.bin.clone()
     let settings = read_engine_config()?
     let command = std.sys.command(bin)
     std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
+    if plugin.protocol == 2 && operation != "metadata" { std.sys.arg(mut command, "v2") }
     std.sys.arg(mut command, operation)
     std.sys.arg(mut command, config)
     if previous is .Some(value) { std.sys.arg(mut command, value) }
     let result = std.sys.Process.run_status(command) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => fail Error { kind: .Provider, message: "$name $operation timeout after ${settings.provider_timeout_ms}ms" },
+        std.sys.IoError { kind: .TimedOut, .. } => fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms"),
         std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" },
     }
-    if result.timed_out { fail Error { kind: .Provider, message: "$name $operation timeout after ${settings.provider_timeout_ms}ms" } }
+    if result.timed_out { fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
     if !(result.status is .Code { code: 0 }) {
+        if plugin.protocol == 2 { fail protocol_failure(operation, move "$name $operation exited non-zero") }
         fail Error { kind: .Provider, message: "$name $operation exited non-zero: ${result.stderr}" }
     }
     let response: Response = std.json.decode(result.stdout) catch {
-        std.json.Bad => fail Error { kind: .Provider, message: "$name $operation returned invalid JSON response" },
+        std.json.Bad => fail protocol_failure(operation, move "$name $operation returned invalid JSON response"),
+    }
+    if operation != "metadata" && response.protocol != plugin.protocol {
+        fail protocol_failure(operation, move "$name $operation protocol mismatch")
+    }
+    if plugin.protocol == 2 && response.ok == (response.error is .Some) {
+        fail protocol_failure(operation, move "$name $operation inconsistent success/error fields")
+    }
+    response
+}
+
+// Retry only an explicit, structured transient rejection of a read-only call.
+priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let read_only = operation == "read" || operation == "plan" || operation == "import" || operation == "metadata"
+    let response = invoke_once(plugin, operation, config, previous)?
+    if plugin.protocol == 2 && read_only {
+        for delay in [100i64, 200] {
+            let .Some(problem) = response.error else { break }
+            if !problem.retryable || response.protocol != 2 { break }
+            std.sys.Clock.sleep(std.time.millis(delay))
+            response = invoke_once(plugin, operation, config, previous)?
+        }
     }
     if response.error is .Some(problem) {
-        fail Error { kind: .Provider, message: "$name $operation [${problem.code}] ${problem.message} (retryable=${problem.retryable})" }
+        fail Error { kind: .Provider, message: "${plugin.name} $operation [${problem.code}] ${problem.message} (retryable=${problem.retryable})" }
     }
-    if !response.ok { fail Error { kind: .Provider, message: "$name $operation failed: ${response.why}" } }
+    if !response.ok { fail Error { kind: .Provider, message: "${plugin.name} $operation failed: ${response.why}" } }
     response
 }

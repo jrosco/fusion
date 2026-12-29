@@ -98,7 +98,11 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
             .Apply { previous } => {
                 let response = provider_apply(r, previous)?
                 out.push(response.output)
-                let outputs: Vec<Attribute> = if r.protocol == 2 { attributes(response, r.id)? } else { [] }
+                let outputs: Vec<Attribute> = if r.protocol == 2 {
+                    attributes(response, r.id) catch {
+                        Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
+                    }
+                } else { [] }
                 .Some(Resource { outputs, ..r.clone() })
             },
         }
