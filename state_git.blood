@@ -168,7 +168,7 @@ pub fn git_pull(stack: str) needs { std.sys.Process } fails { EngineError } {
     std.sys.arg(mut cmd, "fetch")
     std.sys.arg(mut cmd, "origin")
     std.sys.arg(mut cmd, "$ref:$ref")
-    std.sys.Process.run(cmd) catch {
+    let _ = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => fail EngineError { why: "git fetch failed: ${output.stderr}" },
         std.sys.IoError { .. } => fail EngineError { why: "cannot run git fetch" },
     }
@@ -180,7 +180,7 @@ pub fn git_push(stack: str) needs { std.sys.Process } fails { EngineError } {
     std.sys.arg(mut cmd, "push")
     std.sys.arg(mut cmd, "origin")
     std.sys.arg(mut cmd, ref.clone())
-    std.sys.Process.run(cmd) catch {
+    let _ = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => {
             if output.stderr.contains("non-fast-forward") {
                 fail EngineError { why: "state push rejected — someone else applied to stack '$stack'. Pull and re-plan." }

@@ -607,8 +607,9 @@ fn config_of(args: Vec<str>) -> str {
 
 // --- commands ---------------------------------------------------------------------
 
-fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let desired = order_resources(desired)?
+    pull_state(backend, stack_name)
     let state = read_state(backend, stack_name)?
     let p = compute_plan(desired, state)
     for r in state {
@@ -619,6 +620,7 @@ fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> s
 
 fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let desired = order_resources(desired)?
+    pull_state(backend, stack_name)
     let state = read_state(backend, stack_name)?
     let p = compute_plan(desired, state)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
@@ -668,11 +670,13 @@ fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, aut
     }
     let cur = read_head(backend, stack_name)?
     let new_hash = write_snapshot(backend, stack_name, desired, cur)?
+    push_state(backend, stack_name)
     prune_history(backend, stack_name, read_retention())?
     "applied -> $new_hash\n$out"
 }
 
 fn destroy_run(backend: StateBackend, stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    pull_state(backend, stack_name)
     let state = read_state(backend, stack_name)?
     if state.len() == 0 {
         return "nothing to destroy — no state\n"
@@ -702,11 +706,13 @@ fn destroy_run(backend: StateBackend, stack_name: str, auto_apply: bool) -> str 
     }
     let cur = read_head(backend, stack_name)?
     let new_hash = write_snapshot(backend, stack_name, [], cur)?
+    push_state(backend, stack_name)
     prune_history(backend, stack_name, read_retention())?
     "destroyed (state -> $new_hash)\n$out"
 }
 
-fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { EngineError } {
+    pull_state(backend, stack_name)
     let hash = read_head(backend, stack_name)?
     if hash.is_empty() {
         return "no state yet — run `fusion apply` first\n"
@@ -742,7 +748,7 @@ fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { s
     out
 }
 
-fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { EngineError } {
     match nth_positional(args, 1) {
         .Some(h) => show_diff(backend, stack_name, h)?,
         .None => show_state(backend, stack_name)?,
@@ -757,6 +763,7 @@ fn rollback_target(args: Vec<str>) -> Option<str> {
 // hash, one commit back (HEAD's parent). Reconciles the cloud to the target, confirms
 // first, then rewinds HEAD.
 fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    pull_state(backend, stack_name)
     let head = read_head(backend, stack_name)?
     if head.is_empty() {
         return "no state to roll back\n"
@@ -779,6 +786,7 @@ fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_app
     let p = compute_plan(to.stack, from.stack)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
         backend_write_head(backend, stack_name, target)?
+        push_state(backend, stack_name)
         return "rolled back $head -> $target (state only — no cloud change)\n"
     }
     let preview = "rollback $head -> $target\n"
@@ -807,6 +815,7 @@ fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_app
         }
     }
     backend_write_head(backend, stack_name, target)?
+    push_state(backend, stack_name)
     "rolled back $head -> $target\n$out"
 }
 

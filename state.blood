@@ -141,6 +141,30 @@ pub fn unlock_quiet(backend: StateBackend, token: str) needs { std.sys.Fs } {
     backend_unlock(backend, token)
 }
 
+// Pull the latest state from the remote (git backend only). Failures are printed
+// to stderr but do not abort — the engine continues with local state.
+pub fn pull_state(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        backend_pull(backend, stack)?
+    } catch {
+        EngineError { why } => {
+            let _ = std.sys.Stdio.eprintln("fusion: state pull skipped — $why")
+        },
+    }
+}
+
+// Push state to the remote after a write (git backend only). Failures are printed
+// to stderr but do not abort.
+pub fn push_state(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        backend_push(backend, stack)?
+    } catch {
+        EngineError { why } => {
+            let _ = std.sys.Stdio.eprintln("fusion: state push skipped — $why")
+        },
+    }
+}
+
 pub fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
     let chain: Vec<str> = []
     let cur = tip.clone()
