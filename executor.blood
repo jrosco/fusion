@@ -1,0 +1,129 @@
+namespace fusion
+
+enum Goal {
+    Apply { resources: Vec<Resource> },
+    Destroy,
+    Rollback { hash: Option<str> },
+}
+
+struct Operation {
+    resource: Resource,
+    delete: bool,
+    previous: Option<str>,
+}
+
+struct ExecutionPlan {
+    steps: Vec<Operation>,
+    preview: str,
+    importing: bool,
+}
+
+// Only observed resources can supply a previous config for a differential update.
+fn prepare(desired: Vec<Resource>, current: Vec<Resource>) -> ExecutionPlan needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+    let steps: Vec<Operation> = []
+    let preview = ""
+    let importing = false
+    for r in desired {
+        let prev: Option<str> = .None
+        let needed = true
+        match find_by_id(current, r.id) {
+            .None => {
+                if provider_exists(r)? {
+                    importing = true
+                    preview.push("! import ")
+                } else { preview.push("+ ") }
+                preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
+            },
+            .Some(old) => {
+                if old.provider != r.provider { fail EngineError { why: "provider change for ${r.id} requires explicit migration" } }
+                if !provider_exists(old)? {
+                    preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
+                } else if old != r {
+                    prev = .Some(old.config.clone())
+                    preview.push("~ ${r.provider}:${r.id}\n${diff_config(old.config, r.config)}")
+                } else { needed = false }
+            },
+        }
+        if needed { steps.push(Operation { resource: r.clone(), delete: false, previous: prev }) }
+    }
+    let reverse = current.clone()
+    reverse.reverse()
+    for r in reverse {
+        if find_by_id(desired, r.id) is .None {
+            preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
+            steps.push(Operation { resource: r.clone(), delete: true, previous: .None })
+        }
+    }
+    if steps.len() == 0 { preview.push("no changes — state matches config\n") }
+    ExecutionPlan { steps, preview, importing }
+}
+
+fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { EngineError } {
+    pull_state(backend, stack_name)
+    let current = order_resources(read_state(backend, stack_name)?)?
+    let plan = prepare(order_resources(desired)?, current)?
+    plan.preview.clone()
+}
+
+fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, auto_import: bool, retention: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+    let lock = lock_path(backend, stack)?
+    defer unlock_quiet(backend, stack, lock)
+    pull_state(backend, stack)
+    let base = read_head(backend, stack)?
+    let current = order_resources(read_state(backend, stack)?)?
+    let target = ""
+    let desired: Vec<Resource> = match goal {
+        .Apply { resources } => order_resources(resources)?,
+        .Destroy => [],
+        .Rollback { hash } => {
+            if base.is_empty() { return "no state to roll back\n" }
+            target = match hash {
+                .Some(h) => h.clone(),
+                .None => {
+                    let snap = decode_snapshot(read_snapshot(backend, stack, base)?)?
+                    snap.parent.clone()
+                },
+            }
+            if target.is_empty() { return "no earlier snapshot\n" }
+            let snap = decode_snapshot(read_snapshot(backend, stack, target)?)?
+            order_resources(snap.stack)?
+        },
+    }
+    let plan = prepare(desired, current)?
+    if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
+    if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
+    std.sys.Stdio.write_out(plan.preview)?
+    if plan.importing && !auto_import && !confirm("import existing resources? [y/N] ") {
+        fail EngineError { why: "import cancelled" }
+    }
+    if !auto_apply && !confirm("execute this plan? [y/N] ") { fail EngineError { why: "cancelled" } }
+    let out = ""
+    let working = current.clone()
+    let last = ""
+    let done: u64 = 0
+    for step in plan.steps {
+        let r = step.resource.clone()
+        if step.delete { out.push(provider_destroy(r)?) }
+        else { out.push(provider_apply(r, step.previous)?) }
+        let next: Vec<Resource> = []
+        for old in working { if old.id != r.id { next.push(old.clone()) } }
+        if !step.delete { next.push(r.clone()) }
+        working = next
+        done += 1
+        // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
+        if done < plan.steps.len() {
+            let partial = write_snapshot(backend, stack, working, base)?
+            push_state(backend, stack)
+            if !last.is_empty() && last != partial { backend_remove_blob(backend, stack, last)? }
+            last = partial
+        }
+    }
+    let tip = if target.is_empty() { write_snapshot(backend, stack, desired, base)? } else {
+        backend_write_head(backend, stack, target)?
+        target.clone()
+    }
+    push_state(backend, stack)
+    if !last.is_empty() && last != tip { backend_remove_blob(backend, stack, last)? }
+    prune_history(backend, stack, retention)?
+    "applied -> $tip\n$out"
+}

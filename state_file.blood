@@ -34,7 +34,7 @@ pub fn file_read_blob(stack: str, hash: str) -> str needs { std.sys.Fs } fails {
 pub fn file_write_blob(stack: str, content: str) -> str needs { std.sys.Fs } fails { EngineError } {
     let hash = sha256_hex(content)
     let dir = states_dir(stack)
-    std.sys.write_text("$dir/$hash.json", content) catch {
+    std.sys.Fs.write_atomic("$dir/$hash.json", content) catch {
         std.sys.IoError { .. } => fail EngineError { why: "cannot write snapshot '$hash'" },
     }
     hash
@@ -65,7 +65,7 @@ pub fn file_read_head(stack: str) -> str needs { std.sys.Fs } fails { EngineErro
 
 pub fn file_write_head(stack: str, hash: str) needs { std.sys.Fs } fails { EngineError } {
     let dir = states_dir(stack)
-    std.sys.write_text("$dir/HEAD", hash) catch {
+    std.sys.Fs.write_atomic("$dir/HEAD", hash) catch {
         std.sys.IoError { .. } => fail EngineError { why: "cannot write HEAD for '$stack'" },
     }
 }

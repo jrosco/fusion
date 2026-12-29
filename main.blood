@@ -236,6 +236,9 @@ fn role_refs(config: str) -> Vec<str> {
 fn order_resources(resources: Vec<Resource>) -> Vec<Resource> fails { EngineError } {
     let effective: Vec<Resource> = []
     for r in resources {
+        if r.id.is_empty() || r.provider.is_empty() || find_by_id(effective, r.id) is .Some(_) {
+            fail EngineError { why: "invalid or duplicate resource: ${r.id}" }
+        }
         let deps: Vec<str> = []
         for d in r.depends_on { deps.push(d.clone()) }
         for ref in role_refs(r.config) { deps.push(ref.clone()) }
@@ -489,20 +492,21 @@ struct EngineConfig {
     backend: str = "file",
 }
 
-fn read_engine_config() -> EngineConfig needs { std.sys.Fs } {
+fn read_engine_config() -> EngineConfig needs { std.sys.Fs } fails { EngineError } {
     let path = "fusion.json"
-    let present = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return EngineConfig {} }
+    let present = std.sys.Fs.exists(path) catch { _ => fail EngineError { why: "cannot check fusion.json" } }
     if !present { return EngineConfig {} }
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => return EngineConfig {},
-        std.Malformed { .. } => return EngineConfig {},
-    }
-    std.json.decode(text) catch { std.json.Bad { .. } => return EngineConfig {} }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail EngineError { why: "cannot read fusion.json" } }
+    let cfg: EngineConfig = std.json.decode(text) catch { _ => fail EngineError { why: "invalid fusion.json" } }
+    if cfg.backend != "file" && cfg.backend != "git" { fail EngineError { why: "invalid backend in fusion.json" } }
+    if cfg.state_retention == 0 { fail EngineError { why: "state_retention must be positive" } }
+    cfg
 }
 
-fn read_retention() -> u64 needs { std.sys.Fs } { read_engine_config().state_retention }
-
-fn read_backend() -> str needs { std.sys.Fs } { read_engine_config().backend }
+fn read_retention() -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let cfg = read_engine_config()?
+    cfg.state_retention
+}
 
 // --- config loading (released artifact) ------------------------------------------
 
@@ -511,15 +515,31 @@ fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fails { 
     std.json.decode(out.stdout)?
 }
 
-fn find_flag_value(args: Vec<str>, name: str) -> str {
-    let i: u64 = 1
-    while i < args.len() {
-        if args[i] == name && i + 1 < args.len() {
-            return args[i + 1].clone()
+struct Options {
+    args: Vec<str>,
+    backend: str,
+}
+
+fn parse_options(raw: Vec<str>) -> Options fails { EngineError } {
+    let args: Vec<str> = []
+    let backend = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == "--state-backend" {
+            i += 1
+            if !backend.is_empty() || i >= raw.len() || (raw[i] != "file" && raw[i] != "git") {
+                fail EngineError { why: "expected one --state-backend file|git" }
+            }
+            backend = raw[i].clone()
+        } else {
+            if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" {
+                fail EngineError { why: "unknown option ${raw[i]}" }
+            }
+            args.push(raw[i].clone())
         }
         i += 1
     }
-    ""
+    Options { args, backend }
 }
 
 fn has_flag(args: Vec<str>, name: str) -> bool {
@@ -556,7 +576,7 @@ fn nth_positional(args: Vec<str>, n: u64) -> Option<str> {
     let count: u64 = 0
     let i: u64 = 1
     while i < args.len() {
-        if args[i] != "--auto-apply" && args[i] != "--auto-import" && args[i] != "--state-backend" && args[i] != "git" {
+        if args[i] != "--auto-apply" && args[i] != "--auto-import" {
             if count == n { return .Some(args[i].clone()) }
             count += 1
         }
@@ -607,112 +627,6 @@ fn config_of(args: Vec<str>) -> str {
 
 // --- commands ---------------------------------------------------------------------
 
-fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    let desired = order_resources(desired)?
-    pull_state(backend, stack_name)
-    let state = read_state(backend, stack_name)?
-    let p = compute_plan(desired, state)
-    for r in state {
-        if !provider_exists(r)? { p.drift.push(r.clone()) }
-    }
-    render_plan(p)
-}
-
-fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    let desired = order_resources(desired)?
-    pull_state(backend, stack_name)
-    let state = read_state(backend, stack_name)?
-    let p = compute_plan(desired, state)
-    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
-        return "no changes — state matches config\n"
-    }
-
-    // Acquire the lock BEFORE any cloud interaction. The diff is already computed
-    // from local state; everything below talks to providers or modifies state.
-    let lock = lock_path(backend, stack_name)?
-    defer unlock_quiet(backend, stack_name, lock)
-
-    // Resources we've never tracked that already exist in the cloud: adopting them is a
-    // takeover of someone/something else's resource, so surface it before writing state.
-    let existing: Vec<Resource> = []
-    for r in p.add {
-        if provider_exists(r)? { existing.push(r.clone()) }
-    }
-
-    let preview = render_plan(p)
-    if existing.len() > 0 {
-        preview.push("\nalready exist in the cloud (not in state) — would be imported:\n")
-        for r in existing { preview.push("  ! ${r.provider}:${r.id}\n") }
-    }
-    std.sys.Stdio.write_out(preview)?
-
-    if existing.len() > 0 && !auto_import {
-        if !confirm("import these into state (take control)? [y/N] ") {
-            return "aborted — pre-existing resources not imported (pass --auto-import to adopt)\n"
-        }
-    }
-    if !auto_apply {
-        if !confirm("apply these changes? [y/N] ") {
-            return "aborted — nothing applied\n"
-        }
-    }
-
-    let out = ""
-    for r in desired {
-        let prev: Option<str> = match find_by_id(state, r.id) {
-            .Some(p) => Option.Some(p.config.clone()),
-            .None => Option.None,
-        }
-        out.push(provider_apply(r, prev)?)
-    }
-    for r in state {
-        if find_by_id(desired, r.id) is .None {
-            out.push(provider_destroy(r)?)
-        }
-    }
-    let cur = read_head(backend, stack_name)?
-    let new_hash = write_snapshot(backend, stack_name, desired, cur)?
-    push_state(backend, stack_name)
-    prune_history(backend, stack_name, read_retention())?
-    "applied -> $new_hash\n$out"
-}
-
-fn destroy_run(backend: StateBackend, stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    pull_state(backend, stack_name)
-    let state = read_state(backend, stack_name)?
-    if state.len() == 0 {
-        return "nothing to destroy — no state\n"
-    }
-    // Destroy in reverse dependency order: dependents first (remove the bucket policy
-    // before the role it references), dependencies last.
-    let ordered = order_resources(state)?
-    ordered.reverse()
-    let what = "will destroy:\n"
-    for r in ordered {
-        what.push("  - ${r.provider}:${r.id}\n")
-        what.push(describe_params(r.config))
-    }
-    std.sys.Stdio.write_out(what)?
-    if !auto_apply {
-        if !confirm("destroy these resources? [y/N] ") {
-            return "aborted — nothing destroyed\n"
-        }
-    }
-
-    let lock = lock_path(backend, stack_name)?
-    defer unlock_quiet(backend, stack_name, lock)
-
-    let out = ""
-    for r in ordered {
-        out.push(provider_destroy(r)?)
-    }
-    let cur = read_head(backend, stack_name)?
-    let new_hash = write_snapshot(backend, stack_name, [], cur)?
-    push_state(backend, stack_name)
-    prune_history(backend, stack_name, read_retention())?
-    "destroyed (state -> $new_hash)\n$out"
-}
-
 fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { EngineError } {
     pull_state(backend, stack_name)
     let hash = read_head(backend, stack_name)?
@@ -757,80 +671,16 @@ fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs
     }
 }
 
-fn rollback_target(args: Vec<str>) -> Option<str> {
-    nth_positional(args, 1)
-}
-
-// Roll the state (and the cloud) back to a snapshot: `fusion rollback [hash]`. With no
-// hash, one commit back (HEAD's parent). Reconciles the cloud to the target, confirms
-// first, then rewinds HEAD.
-fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    pull_state(backend, stack_name)
-    let head = read_head(backend, stack_name)?
-    if head.is_empty() {
-        return "no state to roll back\n"
-    }
-    let target = match rollback_target(args) {
-        .Some(h) => h,
-        .None => {
-            let content = read_snapshot(backend, stack_name, head)?
-            let snap: Snapshot = std.json.decode(content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
-            if snap.parent.is_empty() {
-                return "already at the initial commit — nothing to roll back\n"
-            }
-            snap.parent.clone()
-        }
-    }
-    let to_content = read_snapshot(backend, stack_name, target)?
-    let to: Snapshot = std.json.decode(to_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
-    let from_content = read_snapshot(backend, stack_name, head)?
-    let from: Snapshot = std.json.decode(from_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
-    let p = compute_plan(to.stack, from.stack)
-    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
-        backend_write_head(backend, stack_name, target)?
-        push_state(backend, stack_name)
-        return "rolled back $head -> $target (state only — no cloud change)\n"
-    }
-    let preview = "rollback $head -> $target\n"
-    preview.push(render_plan(p))
-    std.sys.Stdio.write_out(preview)?
-    if !auto_apply {
-        if !confirm("apply this rollback? [y/N] ") {
-            return "aborted — nothing rolled back\n"
-        }
-    }
-
-    let lock = lock_path(backend, stack_name)?
-    defer unlock_quiet(backend, stack_name, lock)
-
-    let out = ""
-    for r in to.stack {
-        let prev: Option<str> = match find_by_id(from.stack, r.id) {
-            .Some(p) => Option.Some(p.config.clone()),
-            .None => Option.None,
-        }
-        out.push(provider_apply(r, prev)?)
-    }
-    for r in from.stack {
-        if find_by_id(to.stack, r.id) is .None {
-            out.push(provider_destroy(r)?)
-        }
-    }
-    backend_write_head(backend, stack_name, target)?
-    push_state(backend, stack_name)
-    "rolled back $head -> $target\n$out"
-}
-
 fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, EngineError } {
     // No argument: print the current config (or the default).
     if backend_name.is_empty() {
-        let cur = read_engine_config()
+        let cur = read_engine_config()?
         return "current config: backend=${cur.backend}, retention=${cur.state_retention}\n"
     }
     if backend_name != "file" && backend_name != "git" {
         fail EngineError { why: "backend must be 'file' or 'git', not '$backend_name'\n" }
     }
-    let cur = read_engine_config()
+    let cur = read_engine_config()?
     let cfg = EngineConfig { state_retention: cur.state_retention, backend: backend_name.clone() }
     std.sys.write_text("fusion.json", std.json.encode(cfg))?
     "engine configured: backend=$backend_name, retention=${cfg.state_retention}\n"
@@ -861,28 +711,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 }
 
 fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
-    let args = std.os.args()
-    let backend = if has_flag(args, "--state-backend") && has_flag(args, "git") {
-        StateBackend.Git
-    } else {
-        let cfg_backend = read_backend()
-        if cfg_backend == "git" { StateBackend.Git } else { StateBackend.File }
-    }
-
     try {
+        let opts = parse_options(std.os.args())?
+        let args = opts.args.clone()
+        let cfg = read_engine_config()?
+        let selected = if opts.backend.is_empty() { cfg.backend.clone() } else { opts.backend.clone() }
+        let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
         if args.len() == 0 {
             std.sys.Stdio.write_out(usage())?
             1
         } else if args[0] == "init" {
             // fusion init [--state-backend <backend>] [<backend>]
             // With no arguments, show current config.
-            let backend_name = if has_flag(args, "--state-backend") {
-                let gi = find_flag_value(args, "--state-backend")
-                if gi == "file" || gi == "git" { gi } else { "" }
-            } else {
-                // First positional that isn't a flag or flag value.
-                first_positional(args)
-            }
+    let backend_name = if opts.backend.is_empty() { first_positional(args) } else { opts.backend.clone() }
             std.sys.Stdio.write_out(init_run(backend_name)?)?
             0
         } else if args[0] == "plan" {
@@ -913,7 +754,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             let desired = find_resources(stacks, name)?
             let auto_apply = has_flag(args, "--auto-apply")
             let auto_import = has_flag(args, "--auto-import")
-            std.sys.Stdio.write_out(apply_run(backend, name, desired, auto_apply, auto_import)?)?
+            std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired }, auto_apply, auto_import, cfg.state_retention)?)?
             0
         } else if args[0] == "destroy" {
             let name = match stack_of(args) {
@@ -921,7 +762,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 .None => fail EngineError { why: "pass a stack name, e.g. `fusion destroy dev`\n" },
             }
             let auto_apply = has_flag(args, "--auto-apply")
-            std.sys.Stdio.write_out(destroy_run(backend, name, auto_apply)?)?
+            std.sys.Stdio.write_out(reconcile(backend, name, .Destroy, auto_apply, false, cfg.state_retention)?)?
             0
         } else if args[0] == "show" {
             let name = match stack_of(args) {
@@ -936,7 +777,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 .None => fail EngineError { why: "pass a stack name, e.g. `fusion rollback dev`\n" },
             }
             let auto_apply = has_flag(args, "--auto-apply")
-            std.sys.Stdio.write_out(rollback_run(backend, name, args, auto_apply)?)?
+            std.sys.Stdio.write_out(reconcile(backend, name, .Rollback { hash: nth_positional(args, 1) }, auto_apply, has_flag(args, "--auto-import"), cfg.state_retention)?)?
             0
         } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
             std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
@@ -1024,9 +865,9 @@ test "config_of returns the second positional, skipping flags" {
 
 test "read_retention reads fusion.json or defaults to 10" {
     provide { std.sys.MemFs } {
-        assert read_retention() == 10
+        assert read_retention()? == 10
         std.sys.write_text("fusion.json", "{\"state_retention\": 5}") catch { std.sys.IoError { .. } => () }
-        assert read_retention() == 5
+        assert read_retention()? == 5
     }
 }
 

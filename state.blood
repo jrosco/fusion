@@ -97,7 +97,7 @@ pub fn read_state(backend: StateBackend, stack: str) -> Vec<Resource> needs { st
     let hash = backend_read_head(backend, stack)?
     if hash.is_empty() { return [] }
     let content = backend_read_blob(backend, stack, hash)?
-    let snap: Snapshot = std.json.decode(content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
+    let snap = decode_snapshot(content)?
     snap.stack
 }
 
@@ -111,6 +111,7 @@ pub fn write_snapshot(backend: StateBackend, stack: str, resources: Vec<Resource
 }
 
 pub fn prune_history(backend: StateBackend, stack: str, retention: u64) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    if retention == 0 { fail EngineError { why: "retention must be positive" } }
     let cur = backend_read_head(backend, stack)?
     let depth: u64 = 0
     let c = cur.clone()
@@ -179,4 +180,10 @@ pub fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> nee
         cur = snap.parent.clone()
     }
     chain
+}
+
+fn decode_snapshot(content: str) -> Snapshot fails { EngineError } {
+    let snap: Snapshot = std.json.decode(content) catch { _ => fail EngineError { why: "bad state JSON" } }
+    if snap.schema != 1 { fail EngineError { why: "unsupported state schema" } }
+    snap
 }
