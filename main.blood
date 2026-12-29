@@ -57,20 +57,12 @@ fn confirm(prompt: str) -> bool needs { std.sys.Stdio } {
     a == "y" || a == "Y" || a == "yes" || a == "Yes"
 }
 
-// State is per-app, scoped by stack: `.fusion-state/<stack-name>/`. Plugins stay global.
-fn states_dir(stack: str) -> str {
-    ".fusion-state/$stack"
-}
-
 fn plugins_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
     "$home/.fusion/plugins"
 }
 
-fn lock_path(stack: str) -> str {
-    let dir = states_dir(stack)
-    "$dir/.lock"
-}
+
 
 fn manifest_path() -> str needs { std.sys.Env } {
     let dir = plugins_dir()
@@ -470,32 +462,6 @@ struct Snapshot {
     stack: Vec<Resource>,
 }
 
-fn read_head(stack: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let dir = states_dir(stack)
-    let path = "$dir/HEAD"
-    if !std.sys.Fs.exists(path)? { return "" }
-    std.sys.Fs.read_text(path)?
-}
-
-fn read_state(stack: str) -> Vec<Resource> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let hash = read_head(stack)?
-    if hash.is_empty() { return [] }
-    let dir = states_dir(stack)
-    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
-    snap.stack
-}
-
-fn write_snapshot(stack_name: str, resources: Vec<Resource>, parent: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = states_dir(stack_name)
-    std.sys.Fs.make_dir_all(dir)?
-    let snap = Snapshot { schema: 1, parent: parent.clone(), stack: resources.clone() }
-    let bytes = std.json.encode(snap)
-    let hash = sha256_hex(bytes)
-    std.sys.write_text("$dir/$hash.json", bytes)?
-    std.sys.write_text("$dir/HEAD", hash)?
-    hash
-}
-
 // --- state retention ------------------------------------------------------------
 
 // Per-app engine config, read from `fusion.json` beside config.blood. Retention is how
@@ -515,31 +481,6 @@ fn read_retention() -> u64 needs { std.sys.Fs } {
     }
     let cfg: EngineConfig = std.json.decode(text) catch { std.json.Bad { .. } => return 10 }
     cfg.state_retention
-}
-
-// Keep only the `retention` most-recent snapshots; delete the rest. This makes the oldest
-// kept snapshot's `parent` point at a pruned hash — `parent_chain` and `rollback` treat a
-// missing snapshot as the end of history.
-fn prune_history(stack: str, retention: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let dir = states_dir(stack)
-    let cur = read_head(stack)?
-    let depth: u64 = 0
-    while !cur.is_empty() && depth < retention && std.sys.Fs.exists("$dir/$cur.json")? {
-        let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
-        cur = snap.parent.clone()
-        depth += 1
-    }
-    // Stop at a missing snapshot (e.g. the dangling parent left by an earlier prune)
-    // rather than erroring on the read.
-    while !cur.is_empty() && std.sys.Fs.exists("$dir/$cur.json")? {
-        let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
-        std.sys.Fs.remove("$dir/$cur.json") catch { std.sys.IoError { .. } => () }
-        cur = snap.parent.clone()
-    }
-}
-
-fn unlock_quiet(path: str) needs { std.sys.Fs } {
-    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
 }
 
 // --- config loading (released artifact) ------------------------------------------
@@ -564,7 +505,7 @@ fn nth_positional(args: Vec<str>, n: u64) -> Option<str> {
     let count: u64 = 0
     let i: u64 = 1
     while i < args.len() {
-        if args[i] != "--auto-apply" && args[i] != "--auto-import" {
+        if args[i] != "--auto-apply" && args[i] != "--auto-import" && args[i] != "--state-backend" && args[i] != "git" {
             if count == n { return .Some(args[i].clone()) }
             count += 1
         }
@@ -615,9 +556,9 @@ fn config_of(args: Vec<str>) -> str {
 
 // --- commands ---------------------------------------------------------------------
 
-fn plan_run(stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let desired = order_resources(desired)?
-    let state = read_state(stack_name)?
+    let state = read_state(backend, stack_name)?
     let p = compute_plan(desired, state)
     for r in state {
         if !provider_exists(r)? { p.drift.push(r.clone()) }
@@ -625,9 +566,9 @@ fn plan_run(stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, 
     render_plan(p)
 }
 
-fn apply_run(stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_import: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
     let desired = order_resources(desired)?
-    let state = read_state(stack_name)?
+    let state = read_state(backend, stack_name)?
     let p = compute_plan(desired, state)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
         return "no changes — state matches config\n"
@@ -658,13 +599,12 @@ fn apply_run(stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_imp
         }
     }
 
-    std.sys.Fs.make_dir_all(states_dir(stack_name))?
-    let lock = lock_path(stack_name)
+    let lock = lock_path(backend, stack_name)?
     if std.sys.Fs.exists(lock)? {
         return "refusing to apply: another apply is in progress\n"
     }
     std.sys.write_text(lock, "locked")?
-    defer unlock_quiet(lock)
+    defer unlock_quiet(backend, lock)
 
     let out = ""
     for r in desired {
@@ -679,15 +619,14 @@ fn apply_run(stack_name: str, desired: Vec<Resource>, auto_apply: bool, auto_imp
             out.push(provider_destroy(r)?)
         }
     }
-    let cur = read_head(stack_name)?
-    let new_hash = write_snapshot(stack_name, desired, cur)?
-    prune_history(stack_name, read_retention())?
+    let cur = read_head(backend, stack_name)?
+    let new_hash = write_snapshot(backend, stack_name, desired, cur)?
+    prune_history(backend, stack_name, read_retention())?
     "applied -> $new_hash\n$out"
 }
 
-fn destroy_run(stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    std.sys.Fs.make_dir_all(states_dir(stack_name))?
-    let state = read_state(stack_name)?
+fn destroy_run(backend: StateBackend, stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let state = read_state(backend, stack_name)?
     if state.len() == 0 {
         return "nothing to destroy — no state\n"
     }
@@ -707,53 +646,50 @@ fn destroy_run(stack_name: str, auto_apply: bool) -> str needs { std.sys.Fs, std
         }
     }
 
-    let lock = lock_path(stack_name)
+    let lock = lock_path(backend, stack_name)?
     if std.sys.Fs.exists(lock)? {
         return "refusing to destroy: another apply is in progress\n"
     }
     std.sys.write_text(lock, "locked")?
-    defer unlock_quiet(lock)
+    defer unlock_quiet(backend, lock)
 
     let out = ""
     for r in ordered {
         out.push(provider_destroy(r)?)
     }
-    let cur = read_head(stack_name)?
-    let new_hash = write_snapshot(stack_name, [], cur)?
-    prune_history(stack_name, read_retention())?
+    let cur = read_head(backend, stack_name)?
+    let new_hash = write_snapshot(backend, stack_name, [], cur)?
+    prune_history(backend, stack_name, read_retention())?
     "destroyed (state -> $new_hash)\n$out"
 }
 
-fn show_state(stack_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let hash = read_head(stack_name)?
+fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let hash = read_head(backend, stack_name)?
     if hash.is_empty() {
         return "no state yet — run `fusion apply` first\n"
     }
-    let dir = states_dir(stack_name)
-    let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
-    let chain = parent_chain(stack_name, hash)?
+    let state_res = read_state(backend, stack_name)?
+    let chain = parent_chain(backend, stack_name, hash)?
+    let content = read_snapshot(backend, stack_name, hash)?
+    let snap: Snapshot = std.json.decode(content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
     let out = "current: $hash\nparent:  ${snap.parent}\n"
     out.push("history (tip → root): ${std.text.join(chain, " <- ")}\n")
-    out.push("resources (${snap.stack.len()}):\n")
-    for r in snap.stack {
+    out.push("resources (${state_res.len()}):\n")
+    for r in state_res {
         out.push("  ${r.provider}:${r.id}\n")
     }
     out
 }
 
-// Diff a past snapshot (by hash) against HEAD — "what changed since that commit". The
-// hashes come from `fusion show`'s history line.
-fn show_diff(stack_name: str, hash: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let dir = states_dir(stack_name)
-    let head = read_head(stack_name)?
+fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let head = read_head(backend, stack_name)?
     if head.is_empty() {
         return "no state yet — run `fusion apply` first\n"
     }
-    if !std.sys.Fs.exists("$dir/$hash.json")? {
-        return "unknown snapshot '$hash' — run `fusion show` to list history hashes\n"
-    }
-    let from: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$hash.json")?)?
-    let to: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+    let from_content = read_snapshot(backend, stack_name, hash)?
+    let from: Snapshot = std.json.decode(from_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
+    let to_content = read_snapshot(backend, stack_name, head)?
+    let to: Snapshot = std.json.decode(to_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
     let p = compute_plan(to.stack, from.stack)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
         return "diff $hash -> $head: no changes\n"
@@ -763,25 +699,11 @@ fn show_diff(stack_name: str, hash: str) -> str needs { std.sys.Fs } fails { std
     out
 }
 
-fn show_run(stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
     match nth_positional(args, 1) {
-        .Some(h) => show_diff(stack_name, h)?,
-        .None => show_state(stack_name)?,
+        .Some(h) => show_diff(backend, stack_name, h)?,
+        .None => show_state(backend, stack_name)?,
     }
-}
-
-fn parent_chain(stack: str, tip: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let dir = states_dir(stack)
-    let chain = []
-    let cur = tip.clone()
-    let guard: u64 = 0
-    while !cur.is_empty() && guard < 1000 && std.sys.Fs.exists("$dir/$cur.json")? {
-        chain.push(cur.clone())
-        let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$cur.json")?)?
-        cur = snap.parent.clone()
-        guard += 1
-    }
-    chain
 }
 
 fn rollback_target(args: Vec<str>) -> Option<str> {
@@ -791,30 +713,29 @@ fn rollback_target(args: Vec<str>) -> Option<str> {
 // Roll the state (and the cloud) back to a snapshot: `fusion rollback [hash]`. With no
 // hash, one commit back (HEAD's parent). Reconciles the cloud to the target, confirms
 // first, then rewinds HEAD.
-fn rollback_run(stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
-    let dir = states_dir(stack_name)
-    let head = read_head(stack_name)?
+fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+    let head = read_head(backend, stack_name)?
     if head.is_empty() {
         return "no state to roll back\n"
     }
     let target = match rollback_target(args) {
         .Some(h) => h,
         .None => {
-            let snap: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+            let content = read_snapshot(backend, stack_name, head)?
+            let snap: Snapshot = std.json.decode(content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
             if snap.parent.is_empty() {
                 return "already at the initial commit — nothing to roll back\n"
             }
             snap.parent.clone()
         }
     }
-    if !std.sys.Fs.exists("$dir/$target.json")? {
-        return "unknown snapshot '$target' — run `fusion show` to list history hashes\n"
-    }
-    let to: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$target.json")?)?
-    let from: Snapshot = std.json.decode(std.sys.Fs.read_text("$dir/$head.json")?)?
+    let to_content = read_snapshot(backend, stack_name, target)?
+    let to: Snapshot = std.json.decode(to_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
+    let from_content = read_snapshot(backend, stack_name, head)?
+    let from: Snapshot = std.json.decode(from_content) catch { std.json.Bad { .. } => fail EngineError { why: "bad state JSON" } }
     let p = compute_plan(to.stack, from.stack)
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
-        std.sys.write_text("$dir/HEAD", target)?
+        file_write_head(stack_name, target)?
         return "rolled back $head -> $target (state only — no cloud change)\n"
     }
     let preview = "rollback $head -> $target\n"
@@ -826,12 +747,12 @@ fn rollback_run(stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs 
         }
     }
 
-    let lock = lock_path(stack_name)
+    let lock = lock_path(backend, stack_name)?
     if std.sys.Fs.exists(lock)? {
         return "refusing to roll back: another apply is in progress\n"
     }
     std.sys.write_text(lock, "locked")?
-    defer unlock_quiet(lock)
+    defer unlock_quiet(backend, lock)
 
     let out = ""
     for r in to.stack {
@@ -846,7 +767,7 @@ fn rollback_run(stack_name: str, args: Vec<str>, auto_apply: bool) -> str needs 
             out.push(provider_destroy(r)?)
         }
     }
-    std.sys.write_text("$dir/HEAD", target)?
+    file_write_head(stack_name, target)?
     "rolled back $head -> $target\n$out"
 }
 
@@ -872,6 +793,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 
 fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let args = std.os.args()
+    let backend = if has_flag(args, "--state-backend") && has_flag(args, "git") { StateBackend.Git } else { StateBackend.File }
     try {
         if args.len() == 0 {
             std.sys.Stdio.write_out(usage())?
@@ -888,7 +810,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 _ => select_stack(stacks, .None)?,
             }
             let desired = find_resources(stacks, name)?
-            std.sys.Stdio.write_out(plan_run(name, desired)?)?
+            std.sys.Stdio.write_out(plan_run(backend, name, desired)?)?
             0
         } else if args[0] == "apply" {
             let first = stack_of(args)
@@ -904,7 +826,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             let desired = find_resources(stacks, name)?
             let auto_apply = has_flag(args, "--auto-apply")
             let auto_import = has_flag(args, "--auto-import")
-            std.sys.Stdio.write_out(apply_run(name, desired, auto_apply, auto_import)?)?
+            std.sys.Stdio.write_out(apply_run(backend, name, desired, auto_apply, auto_import)?)?
             0
         } else if args[0] == "destroy" {
             let name = match stack_of(args) {
@@ -912,14 +834,14 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 .None => fail EngineError { why: "pass a stack name, e.g. `fusion destroy dev`\n" },
             }
             let auto_apply = has_flag(args, "--auto-apply")
-            std.sys.Stdio.write_out(destroy_run(name, auto_apply)?)?
+            std.sys.Stdio.write_out(destroy_run(backend, name, auto_apply)?)?
             0
         } else if args[0] == "show" {
             let name = match stack_of(args) {
                 .Some(n) => n,
                 .None => fail EngineError { why: "pass a stack name, e.g. `fusion show dev`\n" },
             }
-            std.sys.Stdio.write_out(show_run(name, args)?)?
+            std.sys.Stdio.write_out(show_run(backend, name, args)?)?
             0
         } else if args[0] == "rollback" {
             let name = match stack_of(args) {
@@ -927,7 +849,7 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 .None => fail EngineError { why: "pass a stack name, e.g. `fusion rollback dev`\n" },
             }
             let auto_apply = has_flag(args, "--auto-apply")
-            std.sys.Stdio.write_out(rollback_run(name, args, auto_apply)?)?
+            std.sys.Stdio.write_out(rollback_run(backend, name, args, auto_apply)?)?
             0
         } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
             std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
@@ -1056,23 +978,24 @@ test "destroy order is reverse of apply order (dependents first)" {
 }
 
 test "prune_history keeps only the last N and tolerates re-pruning" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
         let st = "test"
+        let be = StateBackend.File
         let parent = ""
         let i: u64 = 0
         while i < 12 {
             let r: Vec<Resource> = [Resource { id: "${i}", provider: "aws", config: "{}" }]
-            parent = write_snapshot(st, r, parent)?
+            parent = write_snapshot(be, st, r, parent)?
             i += 1
         }
-        prune_history(st, 10)?
-        assert parent_chain(st, read_head(st)?)?.len() == 10
+        prune_history(be, st, 10)?
+        assert parent_chain(be, st, read_head(be, st)?)?.len() == 10
 
         // add one more and re-prune — the dangling parent left by the first prune must
         // not turn into an I/O error
         let r: Vec<Resource> = [Resource { id: "extra", provider: "aws", config: "{}" }]
-        let _ = write_snapshot(st, r, read_head(st)?)?
-        prune_history(st, 10)?
-        assert parent_chain(st, read_head(st)?)?.len() == 10
+        let _ = write_snapshot(be, st, r, read_head(be, st)?)?
+        prune_history(be, st, 10)?
+        assert parent_chain(be, st, read_head(be, st)?)?.len() == 10
     }
 }

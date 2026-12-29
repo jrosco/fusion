@@ -1,0 +1,131 @@
+namespace fusion
+
+// Git backend — state stored as Git blob objects, with HEAD tracked via a Git ref
+// under refs/fusion/<stack>. Uses the git CLI for all operations.
+//
+// Locking is optimistic: push-time fast-forward check. If the remote ref moved since
+// the last pull, push is rejected and the apply must be re-planned.
+//
+// The hash function is the Git blob ID (SHA-1 or SHA-256 depending on Git config).
+// Snapshots are written as Git blobs; the parent chain uses Git blob IDs.
+
+fn ref_name(stack: str) -> str {
+    "refs/fusion/$stack"
+}
+
+// --- low-level primitives ------------------------------------------------------
+
+pub fn git_hash(content: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, EngineError } {
+    let tmp = "/tmp/fusion-git-hash"
+    std.sys.write_text(tmp, content)?
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "hash-object")
+    std.sys.arg(mut cmd, tmp.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git hash-object failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git hash-object" },
+    }
+    let _ = std.sys.Fs.remove(tmp) catch { std.sys.IoError { .. } => () }
+    out.stdout.trim()
+}
+
+pub fn git_read_blob(hash: str) -> str needs { std.sys.Process } fails { EngineError } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "cat-file")
+    std.sys.arg(mut cmd, "blob")
+    std.sys.arg(mut cmd, hash.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "snapshot '$hash' not found in Git objects" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git cat-file" },
+    }
+    out.stdout
+}
+
+pub fn git_write_blob(content: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, EngineError } {
+    let tmp = "/tmp/fusion-git-blob"
+    std.sys.write_text(tmp, content)?
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "hash-object")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, tmp.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git hash-object -w failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git hash-object -w" },
+    }
+    let _ = std.sys.Fs.remove(tmp) catch { std.sys.IoError { .. } => () }
+    out.stdout.trim()
+}
+
+pub fn git_blob_exists(hash: str) -> bool needs { std.sys.Process } fails { EngineError } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "cat-file")
+    std.sys.arg(mut cmd, "-e")
+    std.sys.arg(mut cmd, hash.clone())
+    try {
+        std.sys.Process.run(cmd)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn git_remove_blob(hash: str) needs { std.sys.Process } fails { EngineError } {
+    // Git objects are immutable; removal is handled by git gc on unreferenced
+    // objects. This is a deliberate no-op — the prune step just stops referencing
+    // old snapshots, and Git cleans them up naturally.
+    ()
+}
+
+pub fn git_read_head(stack: str) -> str needs { std.sys.Process } fails { EngineError } {
+    let ref = ref_name(stack)
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "show-ref")
+    std.sys.arg(mut cmd, "--hash")
+    std.sys.arg(mut cmd, ref.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return "",  // ref doesn't exist yet
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git show-ref" },
+    }
+    out.stdout.trim()
+}
+
+pub fn git_write_head(stack: str, hash: str) needs { std.sys.Process } fails { EngineError } {
+    let ref = ref_name(stack)
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "update-ref")
+    std.sys.arg(mut cmd, ref.clone())
+    std.sys.arg(mut cmd, hash.clone())
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git update-ref failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git update-ref" },
+    }
+}
+
+pub fn git_pull(stack: str) needs { std.sys.Process } fails { EngineError } {
+    let ref = ref_name(stack)
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "fetch")
+    std.sys.arg(mut cmd, "origin")
+    std.sys.arg(mut cmd, "$ref:$ref")
+    std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git fetch failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git fetch" },
+    }
+}
+
+pub fn git_push(stack: str) needs { std.sys.Process } fails { EngineError } {
+    let ref = ref_name(stack)
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "push")
+    std.sys.arg(mut cmd, "origin")
+    std.sys.arg(mut cmd, ref.clone())
+    std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            if output.stderr.contains("non-fast-forward") {
+                fail EngineError { why: "state push rejected — someone else applied to stack '$stack'. Pull and re-plan." }
+            }
+            fail EngineError { why: "git push failed: ${output.stderr}" }
+        },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git push" },
+    }
+}

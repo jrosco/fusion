@@ -1,0 +1,86 @@
+namespace fusion
+
+// File backend — state stored as JSON files under .fusion-state/<stack>/. This is
+// the current (default) backend, kept backwards-compatible with existing state dirs.
+// Snapshot blobs are stored per-stack as <hash>.json alongside the HEAD file.
+
+fn states_dir(stack: str) -> str {
+    ".fusion-state/$stack"
+}
+
+// --- blob primitives (per-stack) -----------------------------------------------
+
+pub fn file_read_blob(stack: str, hash: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    let path = "$dir/$hash.json"
+    let ex = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check blob $hash" } }
+    if !ex {
+        fail EngineError { why: "snapshot '$hash' not found" }
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot read snapshot '$hash'" },
+        std.Malformed { .. } => fail EngineError { why: "snapshot '$hash' is not valid UTF-8" },
+    }
+}
+
+pub fn file_write_blob(stack: str, content: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let hash = sha256_hex(content)
+    let dir = states_dir(stack)
+    std.sys.write_text("$dir/$hash.json", content) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot write snapshot '$hash'" },
+    }
+    hash
+}
+
+pub fn file_blob_exists(stack: str, hash: str) -> bool needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    std.sys.Fs.exists("$dir/$hash.json") catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check blob $hash" } }
+}
+
+pub fn file_remove_blob(stack: str, hash: str) needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    std.sys.Fs.remove("$dir/$hash.json") catch { std.sys.IoError { .. } => fail EngineError { why: "cannot remove blob $hash" } }
+}
+
+// --- head primitives -----------------------------------------------------------
+
+pub fn file_read_head(stack: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    let path = "$dir/HEAD"
+    let ex = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check HEAD for '$stack'" } }
+    if !ex { return "" }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot read HEAD for '$stack'" },
+        std.Malformed { .. } => fail EngineError { why: "HEAD for '$stack' is not valid UTF-8" },
+    }
+}
+
+pub fn file_write_head(stack: str, hash: str) needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    std.sys.write_text("$dir/HEAD", hash) catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot write HEAD for '$stack'" },
+    }
+}
+
+pub fn file_make_dir(stack: str) needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot create state dir for '$stack'" } }
+}
+
+// --- locking -------------------------------------------------------------------
+
+pub fn file_lock(stack: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let dir = states_dir(stack)
+    let path = "$dir/.lock"
+    if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check lock for '$stack'" } } {
+        fail EngineError { why: "another apply is in progress on stack '$stack'" }
+    }
+    std.sys.write_text(path, "locked") catch {
+        std.sys.IoError { .. } => fail EngineError { why: "cannot acquire lock for '$stack'" },
+    }
+    path
+}
+
+pub fn file_unlock(token: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(token) catch { std.sys.IoError { .. } => () }
+}
