@@ -179,23 +179,31 @@ fn lock_ref(stack: str) -> str {
 pub fn git_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
     let lref = lock_ref(stack)
 
-    // Fetch the lock ref from origin so we know about any existing lock.
-    let fetch_cmd = std.sys.command("git")
-    std.sys.arg(mut fetch_cmd, "fetch")
-    std.sys.arg(mut fetch_cmd, "origin")
-    std.sys.arg(mut fetch_cmd, "${lref}:${lref}")
-    // Ignore fetch failures — the ref might not exist yet.
-    try { let _ = std.sys.Process.run(fetch_cmd)? } catch { _ => {} }
-
-    // Check if someone already holds the lock.
-    let check_cmd = std.sys.command("git")
-    std.sys.arg(mut check_cmd, "show-ref")
-    std.sys.arg(mut check_cmd, "--verify")
-    std.sys.arg(mut check_cmd, "--quiet")
-    std.sys.arg(mut check_cmd, lref.clone())
-    let lock_exists = try { std.sys.Process.run(check_cmd)?; true } catch { _ => false }
+    // Check origin directly — avoids stale local refs from a previous fetch.
+    let ls_cmd = std.sys.command("git")
+    std.sys.arg(mut ls_cmd, "ls-remote")
+    std.sys.arg(mut ls_cmd, "--exit-code")
+    std.sys.arg(mut ls_cmd, "origin")
+    std.sys.arg(mut ls_cmd, lref.clone())
+    let lock_exists = try {
+        std.sys.Process.run(ls_cmd)?
+        true
+    } catch {
+        _ => false,
+    }
     if lock_exists {
         fail EngineError { why: "stack '$stack' is locked by another engine. If this is a stale lock, delete it: git push origin --delete refs/fusion-locks/$stack" }
+    }
+
+    // Clean up any stale local lock ref before creating a new one.
+    let clean_cmd = std.sys.command("git")
+    std.sys.arg(mut clean_cmd, "update-ref")
+    std.sys.arg(mut clean_cmd, "-d")
+    std.sys.arg(mut clean_cmd, lref.clone())
+    try {
+        let _ = std.sys.Process.run(clean_cmd)?
+    } catch {
+        _ => {},
     }
 
     // Create a lock token blob, then wrap it in a commit so GitHub accepts the ref.
@@ -270,7 +278,7 @@ pub fn git_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     token
 }
 
-pub fn git_unlock(stack: str, token: str) needs { std.sys.Process } fails { EngineError } {
+pub fn git_unlock(stack: str, token: str) needs { std.sys.Process, std.sys.Stdio } fails { EngineError } {
     let lref = lock_ref(stack)
 
     // Delete the local lock ref.
@@ -279,7 +287,12 @@ pub fn git_unlock(stack: str, token: str) needs { std.sys.Process } fails { Engi
     std.sys.arg(mut del_cmd, "-d")
     std.sys.arg(mut del_cmd, lref.clone())
     // Ignore errors — the ref might already be gone.
-    try { let _ = std.sys.Process.run(del_cmd)? } catch { _ => {} }
+    try {
+        std.sys.Process.run(del_cmd)?
+        ()
+    } catch {
+        _ => {},
+    }
 
     // Push the deletion.
     let push_cmd = std.sys.command("git")

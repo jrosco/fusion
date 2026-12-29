@@ -627,6 +627,11 @@ fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, aut
         return "no changes — state matches config\n"
     }
 
+    // Acquire the lock BEFORE any cloud interaction. The diff is already computed
+    // from local state; everything below talks to providers or modifies state.
+    let lock = lock_path(backend, stack_name)?
+    defer unlock_quiet(backend, stack_name, lock)
+
     // Resources we've never tracked that already exist in the cloud: adopting them is a
     // takeover of someone/something else's resource, so surface it before writing state.
     let existing: Vec<Resource> = []
@@ -651,9 +656,6 @@ fn apply_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>, aut
             return "aborted — nothing applied\n"
         }
     }
-
-    let lock = lock_path(backend, stack_name)?
-    defer unlock_quiet(backend, stack_name, lock)
 
     let out = ""
     for r in desired {
