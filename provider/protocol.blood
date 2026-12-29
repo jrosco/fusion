@@ -1,0 +1,115 @@
+namespace fusion
+
+@derive(std.Json)
+priv struct ProviderFailure {
+    code: str,
+    message: str,
+    retryable: bool,
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool,
+    protocol: u64 = 0,
+    capabilities: Vec<str> = [],
+    id: Option<str> = .None,
+    depends_on: Vec<str> = [],
+    config: Option<str> = .None,
+    action: Option<str> = .None,
+    outputs: Option<Vec<Attribute>> = .None,
+    exists: Option<bool> = .None,
+    output: str = "",
+    why: str = "",
+    error: Option<ProviderFailure> = .None,
+}
+
+priv fn supports(response: Response, operation: str) -> bool {
+    for capability in response.capabilities {
+        if capability == operation { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv enum Offer {
+    Compatible,
+    Pinned,
+}
+
+priv fn negotiate(name: str, bin: str, mode: Offer) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
+    let offer = match mode {
+        .Compatible => "{\"protocols\":[2,1]}",
+        .Pinned => "{\"protocols\":[2]}",
+    }
+    let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
+    let response = invoke(probe, "metadata", offer, .None)?
+    let required: Vec<str> = if response.protocol == 2 {
+        ["read", "plan", "apply", "destroy"]
+    } else if response.protocol == 1 && mode is .Compatible {
+        ["exists", "apply", "destroy"]
+    } else {
+        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}" }
+    }
+    for operation in required {
+        if !supports(response, operation) {
+            fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
+        }
+    }
+    response
+}
+
+priv fn protocol_failure(operation: str, move message: str) -> Error {
+    if operation == "apply" || operation == "destroy" { return Error { kind: .Recovery, message } }
+    Error { kind: .Provider, message }
+}
+
+priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let name = plugin.name.clone()
+    let bin = plugin.bin.clone()
+    let settings = read_engine_config()?
+    let command = std.sys.command(bin)
+    std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
+    if plugin.protocol == 2 && operation != "metadata" { std.sys.arg(mut command, "v2") }
+    std.sys.arg(mut command, operation)
+    std.sys.arg(mut command, config)
+    if previous is .Some(value) { std.sys.arg(mut command, value) }
+    let result = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms"),
+        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" },
+    }
+    if result.timed_out { fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
+    if !(result.status is .Code { code: 0 }) {
+        if plugin.protocol == 2 { fail protocol_failure(operation, move "$name $operation exited non-zero") }
+        fail Error { kind: .Provider, message: "$name $operation exited non-zero: ${result.stderr}" }
+    }
+    let response: Response = std.json.decode(result.stdout) catch {
+        std.json.Bad => fail protocol_failure(operation, move "$name $operation returned invalid JSON response"),
+    }
+    let legacy = plugin.protocol == 1 && response.protocol == 0
+    if operation != "metadata" && !legacy && response.protocol != plugin.protocol {
+        fail protocol_failure(operation, move "$name $operation protocol mismatch")
+    }
+    if plugin.protocol == 2 && response.ok == (response.error is .Some) {
+        fail protocol_failure(operation, move "$name $operation inconsistent success/error fields")
+    }
+    response
+}
+
+// Retry only an explicit, structured transient rejection of a read-only call.
+priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let read_only = operation == "read" || operation == "plan" || operation == "import" || operation == "metadata"
+    let response = invoke_once(plugin, operation, config, previous)?
+    if plugin.protocol == 2 && read_only {
+        for delay in [100i64, 200] {
+            let .Some(problem) = response.error else { break }
+            if !problem.retryable || response.protocol != 2 { break }
+            std.sys.Clock.sleep(std.time.millis(delay))
+            response = invoke_once(plugin, operation, config, previous)?
+        }
+    }
+    if response.error is .Some(problem) {
+        fail Error { kind: .Provider, message: "${plugin.name} $operation [${problem.code}] ${problem.message} (retryable=${problem.retryable})" }
+    }
+    if !response.ok { fail Error { kind: .Provider, message: "${plugin.name} $operation failed: ${response.why}" } }
+    response
+}

@@ -3,6 +3,8 @@ namespace fusion
 priv enum Action {
     Apply { previous: Option<str> },
     Delete,
+    ReplaceOld,
+    Refresh,
 }
 
 priv struct Operation {
@@ -22,9 +24,34 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
     let preview = ""
     let importing = false
     for r in desired {
+        let tracked = find_by_id(current, r.id)
+        if tracked is .Some(existing) {
+            if existing.provider != r.provider { fail Error { kind: .Validation, message: "provider change for ${r.id} requires explicit migration" } }
+        }
+        let lookup = tracked ?? r.clone()
+        let info = metadata(lookup)?
+        if info.protocol < r.protocol { fail Error { kind: .Provider, message: "cannot downgrade ${r.id}" } }
+        if info.protocol == 2 {
+            let change = plan_observed(r, tracked)?
+            for step in change.steps {
+                if step.action is .ReplaceOld {
+                    for dependent in current {
+                        for dependency in dependent.depends_on {
+                            if dependency == r.id {
+                                fail Error { kind: .Validation, message: "cannot replace ${r.id} while ${dependent.id} depends on it" }
+                            }
+                        }
+                    }
+                }
+                steps.push(step.clone())
+            }
+            preview.push(change.preview)
+            if change.importing { importing = true }
+            continue
+        }
         let previous: Option<str> = .None
         let needed = true
-        match find_by_id(current, r.id) {
+        match tracked {
             .None => {
                 if provider_exists(r)? {
                     importing = true
@@ -33,7 +60,6 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
                 preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
             },
             .Some(old) => {
-                if old.provider != r.provider { fail Error { kind: .Validation, message: "provider change for ${r.id} requires explicit migration" } }
                 if !provider_exists(old)? {
                     preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
                 } else if old != r {
@@ -50,7 +76,9 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         let r = current[index]
         if find_by_id(desired, r.id) is .None {
             preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
-            steps.push(Operation { resource: r.clone(), action: .Delete })
+            let info = metadata(r)?
+            let removed = Resource { protocol: info.protocol, ..r.clone() }
+            steps.push(Operation { resource: removed, action: .Delete })
         }
     }
     if steps.len() == 0 { preview.push("no changes — state matches config\n") }

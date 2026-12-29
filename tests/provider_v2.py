@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Local v2 example provider. Only accesses its disposable test directory."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+root = Path(os.environ['CLOUD'])
+if sys.argv[1] != 'metadata':
+    legacy = sys.argv[1] != 'v2'
+    if not legacy:
+        sys.argv.pop(1)
+operation = sys.argv[1]
+with (root/'v2.calls').open('a') as log:
+    print(operation, file=log)
+
+
+def reply(**fields):
+    print(json.dumps(dict(protocol=2, ok=True) | fields))
+    sys.exit(0)
+
+
+if os.getenv('SLOW') == operation:
+    time.sleep(5)
+if os.getenv('TRANSIENT') == operation and (root/'v2.calls').read_text().splitlines().count(operation) == 1:
+    reply(ok=False, error=dict(code='Retry', message='transient', retryable=True))
+if os.getenv('ERROR_OP') == operation:
+    reply(ok=False, error=dict(code='Busy', message='try later', retryable=True))
+if operation == 'metadata':
+    assert 2 in json.loads(sys.argv[2])['protocols']
+    if os.getenv('VERSION') == '1':
+        reply(protocol=1, capabilities=['exists','apply','destroy'])
+    caps = ['read', 'plan', 'apply', 'destroy', 'import']
+    if os.getenv('OMIT'):
+        caps.remove(os.environ['OMIT'])
+    reply(protocol=int(os.getenv('VERSION', '2')), capabilities=caps)
+if legacy:
+    assert operation in ('exists','apply','destroy')
+    reply(protocol=1, exists=False)
+if os.getenv('WRONG') == operation:
+    reply(protocol=1)
+config = json.loads(sys.argv[2])
+if operation == 'import':
+    name = config['id']
+    path = root / ('object-' + name)
+    if not path.exists():
+        reply(exists=False)
+    reply(exists=True, id=name, config=path.read_text(),
+          outputs=[dict(name='uid',value='generated-' + name)])
+name = config['Item']['name']
+path = root / ('object-' + name)
+outputs = [{'name':'uid', 'value':os.getenv('UID_VALUE', 'generated-' + name)}]
+if os.getenv('DUPLICATE'):
+    outputs *= 2
+if operation == 'read':
+    if not path.exists():
+        reply(exists=False)
+    if os.getenv('INCOMPLETE'):
+        reply(exists=True)
+    reply(exists=True, config=path.read_text(), outputs=outputs)
+if operation == 'plan':
+    if len(sys.argv) == 3:
+        action = 'create'
+    else:
+        observed = json.loads(sys.argv[3])
+        old = root / ('object-' + observed['Item']['name'])
+        assert observed == json.loads(old.read_text())
+        action = 'noop' if observed == config else 'update'
+        if observed['Item']['name'] != name:
+            if path.exists():
+                reply(ok=False,error=dict(code='Conflict',message='occupied',retryable=False))
+            action = 'replace'
+    reply(action=os.getenv('ACTION', action))
+if operation == 'apply':
+    if len(sys.argv) == 4:
+        assert json.loads(sys.argv[3]) == json.loads(path.read_text())
+    path.write_text(json.dumps(config))
+    if os.getenv('UNCERTAIN') == 'timeout':
+        time.sleep(5)
+    if os.getenv('UNCERTAIN') == 'malformed':
+        reply()
+    reply(outputs=outputs)
+if operation == 'destroy':
+    path.unlink(missing_ok=True)
+    reply()
+raise AssertionError(operation)

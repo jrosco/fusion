@@ -1,38 +1,23 @@
 namespace fusion
 
-// Protocol response — what every provider prints on stdout.
-@derive(std.Json)
-priv struct Response {
-    ok: bool,
-    exists: Option<bool> = .None,
-    output: str = "",
-    why: str = "",
-}
-
 priv service Client {
-    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
+    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
 }
 
-priv fn run_provider(provider: str, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
-    let bin = provider_bin(provider)?
-    let cmd = std.sys.command(bin)
-    std.sys.arg(mut cmd, operation)
-    std.sys.arg(mut cmd, config)
-    match previous {
-        .Some(p) => std.sys.arg(mut cmd, p),
-        .None => (),
+priv fn run_provider(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let provider = resource.provider.clone()
+    let plugin = installed_plugin(provider)?
+    if operation == "metadata" {
+        if plugin.protocol == 1 { return Response { ok: true, protocol: 1 } }
+        if plugin.protocol != 2 { fail Error { kind: .Provider, message: "unsupported installed protocol" } }
+        return negotiate(provider, plugin.bin, .Pinned)?
     }
-    let out = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => fail Error { kind: .Provider, message: "provider '$provider' exited non-zero: ${output.stderr}" },
-        std.sys.IoError => fail Error { kind: .Provider, message: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `fusion plugin install $provider <path-to-binary>`)" },
-    }
-    std.json.decode(out.stdout) catch {
-        std.json.Bad => fail Error { kind: .Provider, message: "provider '$provider' returned bad JSON" },
-    }
+    if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
+    invoke(plugin, operation, config, previous)?
 }
 
 priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {
-    let response = Client.request(r.provider, "exists", r.config, .None)?
+    let response = Client.request(r, "exists", r.config, .None)?
     if !response.ok { fail Error { kind: .Provider, message: response.why } }
     match response.exists {
         .Some(value) => value,
@@ -40,12 +25,40 @@ priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {
     }
 }
 
-priv fn provider_apply(r: Resource, previous: Option<str>) -> str needs { Client } fails { Error } {
-    let response = Client.request(r.provider, "apply", r.config, previous)?
-    if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
+priv fn provider_apply(r: Resource, previous: Option<str>) -> Response needs { Client } fails { Error } {
+    let response = Client.request(r, "apply", r.config, previous)?
+    if response.ok { response } else { fail Error { kind: .Provider, message: response.why } }
 }
 
 priv fn provider_destroy(r: Resource) -> str needs { Client } fails { Error } {
-    let response = Client.request(r.provider, "destroy", r.config, .None)?
+    let response = Client.request(r, "destroy", r.config, .None)?
     if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
+}
+
+priv fn metadata(resource: Resource) -> Response needs { Client } fails { Error } {
+    let info = Client.request(resource, "metadata", "{}", .None)?
+    if info.protocol < resource.protocol {
+        fail Error { kind: .Provider, message: "${resource.provider} requires protocol ${resource.protocol} for ${resource.id}" }
+    }
+    info
+}
+
+priv fn attributes(response: Response, id: str) -> Vec<Attribute> fails { Error } {
+    let .Some(outputs) = response.outputs else { fail Error { kind: .Provider, message: "missing outputs for $id" } }
+    let names: Vec<str> = []
+    for field in outputs {
+        if field.name.is_empty() { fail Error { kind: .Provider, message: "empty output name for $id" } }
+        for name in names {
+            if name == field.name { fail Error { kind: .Provider, message: "duplicate output $name for $id" } }
+        }
+        names.push(field.name.clone())
+    }
+    outputs.clone()
+}
+
+priv fn observed_config(response: Response, id: str) -> str fails { Error } {
+    let .Some(config) = response.config else { fail Error { kind: .Provider, message: "missing observed config for $id" } }
+    let value = std.json.Value.parse(config) catch { std.json.Bad => fail Error { kind: .Provider, message: "invalid observed config for $id" } }
+    if !value.is_object() { fail Error { kind: .Provider, message: "expected an observed object for $id" } }
+    config.clone()
 }

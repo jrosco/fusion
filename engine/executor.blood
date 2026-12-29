@@ -3,12 +3,15 @@ namespace fusion
 @derive(Copy)
 priv struct Approval {
     auto_apply: bool,
+    allow_replace: bool,
     auto_import: bool,
 }
 
 priv enum Goal {
     Apply { resources: Vec<Resource> },
     Destroy,
+    Import { provider: str, id: str },
+    Refresh,
     Rollback { hash: Option<str> },
 }
 
@@ -38,10 +41,20 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
+    if goal is .Import | .Refresh {
+        let observed = observe_stack(goal, current, approval)?
+        if observed == current { return "no state changes\n" }
+        verify_lock(backend, stack, lock)?
+        let tip = write_snapshot(backend, stack, observed, base)?
+        publish(backend, stack, lock)?
+        prune_history(backend, stack, retention)?
+        return "state updated -> $tip (no cloud changes)\n"
+    }
     let target = ""
     let desired: Vec<Resource> = match goal {
         .Apply { resources } => order_resources(resources)?,
         .Destroy => [],
+        .Refresh | .Import => fail Error { message: "unexpected observation goal" },
         .Rollback { hash } => {
             if base.is_empty() { return "no state to roll back\n" }
             target = match hash {
@@ -60,6 +73,11 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
+    for step in plan.steps {
+        if step.action is .ReplaceOld && !approval.allow_replace {
+            fail Error { kind: .Cancelled, message: "replacement requires --allow-replace" }
+        }
+    }
     if plan.importing && !approval.auto_import && !confirm("import existing resources? [y/N] ") {
         fail Error { kind: .Cancelled, message: "import cancelled" }
     }
@@ -71,13 +89,26 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     for step in plan.steps {
         verify_lock(backend, stack, lock)?
         let r = step.resource.clone()
-        match step.action {
-            .Delete => out.push(provider_destroy(r)?),
-            .Apply { previous } => out.push(provider_apply(r, previous)?),
+        let saved: Option<Resource> = match step.action {
+            .Delete | .ReplaceOld => {
+                out.push(provider_destroy(r)?)
+                .None
+            },
+            .Refresh => .Some(r.clone()),
+            .Apply { previous } => {
+                let response = provider_apply(r, previous)?
+                out.push(response.output)
+                let outputs: Vec<Attribute> = if r.protocol == 2 {
+                    attributes(response, r.id) catch {
+                        Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
+                    }
+                } else { [] }
+                .Some(Resource { outputs, ..r.clone() })
+            },
         }
         let next: Vec<Resource> = []
         for old in working { if old.id != r.id { next.push(old.clone()) } }
-        if step.action is .Apply { next.push(r.clone()) }
+        if saved is .Some(item) { next.push(item.clone()) }
         working = next
         done += 1
         // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
@@ -89,7 +120,13 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         }
     }
     if done == 0 { verify_lock(backend, stack, lock)? }
-    let tip = if target.is_empty() { write_snapshot(backend, stack, desired, base)? } else {
+    // Never restore stale output values from a historical snapshot.
+    let final_state: Vec<Resource> = []
+    for item in desired {
+        let .Some(actual) = find_by_id(working, item.id) else { fail Error { kind: .Recovery, message: "incomplete state for ${item.id}" } }
+        final_state.push(actual.clone())
+    }
+    let tip = if target.is_empty() || final_state != desired { write_snapshot(backend, stack, final_state, base)? } else {
         backend_write_head(backend, stack, target)?
         target.clone()
     }

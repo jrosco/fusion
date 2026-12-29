@@ -92,12 +92,31 @@ git log --oneline refs/fusion/dev
 git show refs/fusion/dev:snapshot.json
 ```
 
-Apply, destroy and rollback acquire a stack lock **before** refreshing state
+Apply, destroy, rollback, import and refresh acquire a stack lock **before** refreshing state
 and hold it through confirmation and publication. A unique lock commit is
 published only if `refs/fusion-locks/<stack>` is absent. Release is conditional
 on the exact acquired commit. Read-only plan and show refresh without a lock;
 they are not approvals for later execution. No offline fallback: missing refs
 on a reachable origin are different from network or authentication errors.
+
+## Provider state and recovery locks
+
+Schema 1 snapshots remain readable. A stack containing any v2 resource uses
+schema 2. Each such resource stores `protocol: 2` and `outputs`, an array of
+public name/value strings. These are state fields, not config inputs. Avoid
+running older engines on a migrated stack. An ordinary v1 install cannot manage
+an existing v2 resource. Restore a compatible provider instead of editing state.
+
+Import and refresh lock and publish just like apply. Refresh is all-or-nothing:
+a missing object, failed read or v1 resource aborts before committing the new
+snapshot. A replacement checkpoints the deletion before attempting creation.
+If creation fails, inspect the partial state and re-plan. Rollback observes the
+target resources again and writes a new snapshot if their outputs have changed.
+
+On a mutation timeout, malformed v2 mutation response or invalid generated
+outputs, Fusion reports a recovery error and retains the lock. The provider may
+already have changed infrastructure. Inspect the real resource and the last
+published snapshot before releasing the lock. Do not blindly replay a mutation.
 
 ## Checkpoints and recovery
 

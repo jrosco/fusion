@@ -280,4 +280,250 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('rollback','dev',head,'--auto-apply',ok=False)
         self.assertEqual((self.root/'.fusion-state/dev/.lock').read_text(),'in-use')
 
+    def install_v2(self, **kwargs):
+        self.script('v2', Path(__file__).with_name('provider_v2.py').read_text())
+        self.desired(P)
+        return self.cli('plugin','install','mock',self.root/'v2','--negotiate',**kwargs)
+
+    def test_negotiation(self):
+        self.assertIn('protocol 2', self.install_v2())
+        manifest = json.loads((self.root/'.fusion/plugins/manifest.json').read_text())
+        self.assertEqual(manifest[0]['protocol'], 2)
+
+    def test_rejected_negotiation(self):
+        self.assertIn('unsupported', self.install_v2(ok=False, VERSION='3'))
+        self.assertIn('plan', self.install_v2(ok=False, OMIT='plan'))
+        self.apply()  # original v1 installation remains usable
+
+    def test_protocol_error(self):
+        msg = self.install_v2(ok=False, ERROR_OP='metadata')
+        for field in ('mock', 'metadata', 'Busy', 'try later', 'retryable=true'):
+            self.assertIn(field, msg)
+
+    def test_timeout(self):
+        (self.root/'fusion.json').write_text('{"provider_timeout_ms":250}')
+        self.cli('init','file')
+        self.assertIn('timeout', self.install_v2(ok=False, SLOW='metadata'))
+
+    def snapshot(self):
+        base = self.root/'.fusion-state/dev'
+        return json.loads((base/((base/'HEAD').read_text()+'.json')).read_text())
+
+    def operations(self):
+        return (self.root/'v2.calls').read_text().splitlines()
+
+    def test_v2_refresh(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        self.assertEqual(snap['schema'], 2)
+        self.assertEqual(snap['stack'][0]['outputs'], [{'name':'uid','value':'generated-parent'}])
+        obj = self.root/'object-parent'
+        obj.write_text(resource('parent',version=8)['config'])
+        plan = self.cli('plan','dev')
+        self.assertIn('drift',plan)
+        self.assertIn('version: 8 -> 1',plan)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertEqual(self.operations().count('apply'),1)
+        self.apply()
+        self.assertEqual(json.loads(obj.read_text())['Item']['version'],1)
+        self.assertIn('no changes', self.apply())
+        self.assertEqual(self.operations().count('apply'),2)
+        obj.unlink()
+        self.apply()
+        self.assertTrue(obj.exists())
+
+    def test_v2_output_only_change(self):
+        self.install_v2()
+        self.apply()
+        self.assertIn('refresh', self.apply(UID_VALUE='new-id'))
+        self.assertIn('new-id', self.cli('outputs','dev'))
+        self.assertNotIn('new-id', self.cli('show','dev'))
+        self.assertEqual(self.operations().count('apply'),1)
+        self.cli('rollback','dev','--auto-apply',UID_VALUE='fresh-id')
+        self.assertIn('fresh-id',self.cli('outputs','dev'))
+
+    def test_v2_validation(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        for env in [dict(INCOMPLETE='yes'), dict(WRONG='read'), dict(ACTION='delete'),
+                    dict(DUPLICATE='yes'), dict(ACTION='create'), dict(OMIT='read')]:
+            self.apply(ok=False,**env)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertEqual(self.operations().count('apply'),1)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_v2_provider_failure(self):
+        self.install_v2()
+        self.assertIn('Busy',self.apply(ok=False,ERROR_OP='apply'))
+        self.assertEqual(self.operations().count('apply'),1)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_v2_downgrade(self):
+        self.install_v2()
+        self.apply()
+        self.cli('plugin','install','mock',self.root/'provider')
+        self.cli('destroy','dev','--auto-apply',ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'))
+        self.assertIn('replace',self.cli('plan','dev'))
+        self.assertIn('--allow-replace',self.apply(ok=False))
+        self.assertNotIn('destroy',self.operations())
+        self.cli('apply','dev','--auto-apply','--allow-replace')
+        self.assertFalse((self.root/'object-parent').exists())
+        self.assertTrue((self.root/'object-destination').exists())
+        self.assertIn('generated-destination',self.cli('outputs','dev'))
+        self.cli('rollback','dev','--auto-apply','--allow-replace')
+        self.assertTrue((self.root/'object-parent').exists())
+        self.assertFalse((self.root/'object-destination').exists())
+
+    def test_failed_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'))
+        self.cli('apply','dev','--allow-replace','--auto-apply',ok=False,ERROR_OP='apply')
+        self.assertEqual(self.snapshot()['stack'],[])
+        self.apply()
+        self.assertEqual(self.operations().count('destroy'),1)
+
+    def test_replace_dependency_guard(self):
+        self.install_v2()
+        self.desired(P,C)
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'),C)
+        msg = self.cli('apply','dev','--auto-apply','--allow-replace',ok=False)
+        self.assertIn('child',msg)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_no_replace_unmanaged(self):
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.cli('apply','dev','--auto-apply','--auto-import','--allow-replace',
+                 ok=False,ACTION='replace')
+        self.assertNotIn('destroy',self.operations())
+
+    def test_import(self):
+        self.install_v2()
+        actual = resource('parent',version=7)['config']
+        (self.root/'object-parent').write_text(actual)
+        args = ('import','dev','mock','parent')
+        self.cli(*args,ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+        self.cli(*args,'--auto-import')
+        snap = self.snapshot()
+        self.assertEqual(snap['stack'][0]['config'],actual)
+        self.assertIn('generated-parent', self.cli('outputs','dev'))
+        self.cli(*args,'--auto-import',ok=False)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertIn('version: 7 -> 1', self.cli('plan','dev'))
+        self.assertNotIn('apply',self.operations())
+        self.assertNotIn('destroy',self.operations())
+
+    def test_import_refusal(self):
+        args = ('import','dev','mock','parent','--auto-import')
+        self.assertIn('import', self.cli(*args,ok=False))
+        self.install_v2()
+        self.assertIn('not found',self.cli(*args,ok=False))
+        self.assertIn('support',self.cli(*args,ok=False,OMIT='import'))
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_git_outputs_and_refresh(self):
+        self.remote()
+        self.install_v2()
+        self.apply()
+        (self.root/'object-parent').write_text(resource('parent',version=3)['config'])
+        self.cli('refresh','dev','--auto-apply',UID_VALUE='updated')
+        self.assertEqual(self.operations().count('apply'),1)
+        self.root = self.other
+        self.assertIn('updated',self.cli('outputs','dev'))
+        self.assertIn('version: 3 -> 1',self.cli('plan','dev'))
+
+    def test_missing_refresh(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        (self.root/'object-parent').unlink()
+        self.assertIn('missing',self.cli('refresh','dev','--auto-apply',ok=False))
+        self.assertEqual(self.snapshot(),snap)
+
+    def test_uncertain_timeout(self):
+        self.install_v2()
+        (self.root/'fusion.json').write_text('{"provider_timeout_ms":400}')
+        msg = self.apply(ok=False,UNCERTAIN='timeout')
+        self.assertIn('timeout', msg)
+        self.assertIn('[recovery]',msg)
+        self.assertTrue((self.root/'object-parent').exists())
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_uncertain_outputs(self):
+        self.install_v2()
+        self.assertIn('[recovery]',self.apply(ok=False,UNCERTAIN='malformed'))
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+
+    def test_mixed_versions(self):
+        self.install_v2()
+        self.cli('plugin','install','legacy',self.root/'provider')
+        self.desired(P, dict(C,provider='legacy'))
+        self.apply()
+        self.assertEqual(self.calls(),['apply child'])
+        self.assertIn('no changes',self.apply())
+        self.assertIn('requires v2',self.cli('refresh','dev','--auto-apply',ok=False))
+        self.cli('destroy','dev','--auto-apply')
+        self.assertEqual(self.snapshot()['stack'],[])
+
+    def test_upgrade_legacy_state(self):
+        self.desired(P)
+        self.apply()
+        base = self.root/'.fusion-state/dev'
+        old = self.snapshot()
+        for item in old['stack']:
+            del item['outputs'], item['protocol']
+        (base/((base/'HEAD').read_text()+'.json')).write_text(json.dumps(old))
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.apply()
+        self.assertEqual(self.snapshot()['schema'],2)
+        self.assertNotIn('apply',self.operations())
+
+    def test_automatic_adoption(self):
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.apply(ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+        self.cli('apply','dev','--auto-import','--auto-apply')
+        self.assertEqual(self.snapshot()['stack'][0]['id'],'parent')
+        self.assertNotIn('apply',self.operations())
+
+    def test_retry_only_reads(self):
+        self.install_v2()
+        self.apply(TRANSIENT='read')
+        self.assertEqual(self.operations().count('read'),2)
+        self.apply(ok=False,ERROR_OP='plan')
+        self.assertEqual(self.operations().count('plan'),4)
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_explicit_v1_selection(self):
+        self.assertIn('protocol 1',self.install_v2(VERSION='1'))
+        self.apply()
+        self.assertEqual(self.operations(),['metadata','exists','apply'])
+
+    def test_no_silent_fallback(self):
+        self.install_v2()
+        self.assertIn('protocol', self.apply(ok=False,VERSION='1'))
+        self.assertEqual(self.operations(), ['metadata','metadata'])
+
+    def test_legacy_manifest(self):
+        path = self.root/'.fusion/plugins/manifest.json'
+        records = json.loads(path.read_text())
+        del records[0]['protocol']
+        path.write_text(json.dumps(records))
+        self.apply()
+        self.assertEqual(self.calls(), ['apply parent','apply child'])
+
 unittest.main()

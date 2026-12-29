@@ -1,0 +1,45 @@
+namespace fusion
+
+// Read using the last identity. Ask the provider to compare actual and desired
+// properties; JSON key order and provider defaults are not engine semantics.
+priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> ExecutionPlan needs { Client } fails { Error } {
+    let resource = Resource { protocol: 2, outputs: [], ..requested.clone() }
+    let lookup = tracked ?? requested.clone()
+    let observed = Client.request(resource, "read", lookup.config, .None)?
+    let .Some(exists) = observed.exists else { fail Error { kind: .Provider, message: "missing read.exists for ${resource.id}" } }
+    let previous: Option<str> = if exists { .Some(observed_config(observed, resource.id)?) } else { .None }
+    let outputs: Vec<Attribute> = if exists { attributes(observed, resource.id)? } else { [] }
+    let proposal = Client.request(resource, "plan", resource.config, previous)?
+    let .Some(action) = proposal.action else { fail Error { kind: .Provider, message: "missing plan.action for ${resource.id}" } }
+    let steps: Vec<Operation> = []
+    let preview = ""
+    let importing = exists && tracked is .None
+    let label = "${resource.provider}:${resource.id}"
+    if importing { preview.push("! import $label\n") }
+    if !exists && action == "create" {
+        if tracked is .Some { preview.push("! drift $label missing; recreate\n") }
+        preview.push("+ $label\n${describe_params(resource.config)}")
+        steps.push(Operation { resource, action: .Apply { previous: .None } })
+    } else if exists && action == "noop" {
+        let refreshed = Resource { outputs, ..resource }
+        if tracked != .Some(refreshed.clone()) {
+            preview.push("~ refresh $label (state only)\n")
+            steps.push(Operation { resource: refreshed, action: .Refresh })
+        }
+    } else if exists && action == "replace" && !importing {
+        let before = previous ?? ""
+        preview.push("-/+ replace $label (destroy then create)\n${diff_config(before, resource.config)}")
+        let old = Resource { protocol: 2, config: before, ..lookup.clone() }
+        // Two steps so the deletion is checkpointed even if creation fails.
+        steps.push(Operation { resource: old, action: .ReplaceOld })
+        steps.push(Operation { resource, action: .Apply { previous: .None } })
+    } else if exists && action == "update" {
+        let before = previous ?? ""
+        if tracked is .Some(old) && old.config == resource.config { preview.push("! drift $label\n") }
+        preview.push("~ $label\n${diff_config(before, resource.config)}")
+        steps.push(Operation { resource, action: .Apply { previous } })
+    } else {
+        fail Error { kind: .Provider, message: "invalid plan action '$action' for $label (exists=$exists)" }
+    }
+    ExecutionPlan { steps, preview, importing }
+}

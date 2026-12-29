@@ -1,8 +1,8 @@
 namespace fusion
 
-priv layer Client.Subprocess: Client needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
-        run_provider(provider, operation, config, previous)?
+priv layer Client.Subprocess: Client needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+        run_provider(resource, operation, config, previous)?
     }
 }
 

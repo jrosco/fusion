@@ -1,7 +1,8 @@
 namespace fusion
 
 priv layer Client.Missing: Client {
-    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+        if operation == "metadata" { return Response { ok: true, protocol: 1 } }
         if operation != "exists" { fail Error { message: "unexpected mutation while planning" } }
         Response { ok: true, exists: .Some(false) }
     }

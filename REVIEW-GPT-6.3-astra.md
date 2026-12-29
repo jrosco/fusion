@@ -1,16 +1,18 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–3 implemented, awaiting review. Not merged.**
+> **Implementation tracker — Phases 1–3 merged (#2). Phase 4 implemented, pending review and merge.**
 >
-> Branch: `fix/fusion-reliability` · Base: `45af34a` · See §11 for scope. The original findings and line numbers below describe the pre-change engine.
+> Branch: `feat/provider-protocol-v2` · Base: `4c5cd46` · See §11 for scope. The original findings and line numbers below describe the pre-change engine.
 >
 > - **Phase 1:** Incremental checkpoints, reverse removals, drift repair, validation, backend overrides and atomic file writes.
 > - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
 > - **Phase 3:** Shared executable plan and reconciliation, typed failure categories, injectable Blood provider service and explicit dependency edges. **Migration:** use `depends_on` or `tools/aws-config` for legacy AWS manifests. See [README](README.md).
+> - **Phase 4:** The engine supports negotiated v1/v2, live property planning, provider outputs, guarded replacement, import and refresh, per-call timeouts and structured failures. [Wire contract](PROTOCOL.md#provider-protocol-v2) · [Recovery](STATE.md#provider-state-and-recovery-locks). The separate AWS provider has not been migrated. No AWS or hosted state tests were run.
+> - **Phase 4 verification:** Ubuntu WSL, Blood 0.0.25: 12 Blood tests and 51 offline integration tests passed; no lint findings.
 > - **Style review:** [Blood style guide](https://github.com/anomalyco/blood/blob/9626f2a553db190f7fb5bee6fd7f8d636e3e43c6/docs/style.md) — explicit visibility, borrowed slices, `Error.Kind`, typed actions, paired JSON entries, plural test filename and lexicon linting. Preserved the `why` wire field. The CLI still uses manual UTF-8 argument parsing, not the guide’s raw-byte path model.
 > - **Layout:** One `fusion` package with `cli/`, `engine/`, `state/` and `provider/` directories and sibling `*_tests.blood` files. See [source layout](README.md#source-layout).
-> - **Verified:** Clean staged export on Ubuntu WSL, Blood 0.0.25: check and native build passed, zero lint findings, 12 Blood tests and 25 offline integration tests passed. Tests use disposable local Git remotes and mock providers, not AWS or hosted Git state.
-> - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Refresh checks existence, not property drift. Protocol v2 and advanced features (Phases 4–5) are deferred.
+> - **Phases 1–3 verification:** Clean staged export on Ubuntu WSL, Blood 0.0.25: check and native build passed, zero lint findings, 12 Blood tests and 25 offline integration tests passed. Tests use disposable local Git remotes and mock providers, not AWS or hosted Git state.
+> - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Phase 5 remains deferred.
 
 **Overall assessment:** Fusion has a solid architectural foundation. The separation between the engine, configuration and provider binaries is a good design decision, and the content-addressed state model is worth keeping.
 
@@ -1457,12 +1459,12 @@ I would address these in separate, focused changes rather than attempting one la
 
 ## Phase 4 — Provider protocol v2
 
-- [ ] Protocol version negotiation.
-- [ ] Resource refresh.
-- [ ] Provider-generated outputs.
-- [ ] Explicit replacement semantics.
-- [ ] Resource imports.
-- [ ] Timeouts and structured provider failures.
+- [x] Protocol version negotiation.
+- [x] Resource refresh.
+- [x] Provider-generated outputs.
+- [x] Explicit replacement semantics.
+- [x] Resource imports.
+- [x] Timeouts and structured provider failures.
 
 ## Phase 5 — Advanced functionality
 
