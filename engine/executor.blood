@@ -3,12 +3,15 @@ namespace fusion
 @derive(Copy)
 priv struct Approval {
     auto_apply: bool,
+    allow_replace: bool,
     auto_import: bool,
 }
 
 priv enum Goal {
     Apply { resources: Vec<Resource> },
     Destroy,
+    Import { provider: str, id: str },
+    Refresh,
     Rollback { hash: Option<str> },
 }
 
@@ -38,10 +41,20 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
+    if goal is .Import | .Refresh {
+        let observed = observe_stack(goal, current, approval)?
+        if observed == current { return "no state changes\n" }
+        verify_lock(backend, stack, lock)?
+        let tip = write_snapshot(backend, stack, observed, base)?
+        publish(backend, stack, lock)?
+        prune_history(backend, stack, retention)?
+        return "state updated -> $tip (no cloud changes)\n"
+    }
     let target = ""
     let desired: Vec<Resource> = match goal {
         .Apply { resources } => order_resources(resources)?,
         .Destroy => [],
+        .Refresh | .Import => fail Error { message: "unexpected observation goal" },
         .Rollback { hash } => {
             if base.is_empty() { return "no state to roll back\n" }
             target = match hash {
@@ -60,6 +73,11 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
+    for step in plan.steps {
+        if step.action is .ReplaceOld && !approval.allow_replace {
+            fail Error { kind: .Cancelled, message: "replacement requires --allow-replace" }
+        }
+    }
     if plan.importing && !approval.auto_import && !confirm("import existing resources? [y/N] ") {
         fail Error { kind: .Cancelled, message: "import cancelled" }
     }
@@ -72,7 +90,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         verify_lock(backend, stack, lock)?
         let r = step.resource.clone()
         let saved: Option<Resource> = match step.action {
-            .Delete => {
+            .Delete | .ReplaceOld => {
                 out.push(provider_destroy(r)?)
                 .None
             },

@@ -26,6 +26,13 @@ priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> Executi
             preview.push("~ refresh $label (state only)\n")
             steps.push(Operation { resource: refreshed, action: .Refresh })
         }
+    } else if exists && action == "replace" && !importing {
+        let before = previous ?? ""
+        preview.push("-/+ replace $label (destroy then create)\n${diff_config(before, resource.config)}")
+        let old = Resource { protocol: 2, config: before, ..lookup.clone() }
+        // Two steps so the deletion is checkpointed even if creation fails.
+        steps.push(Operation { resource: old, action: .ReplaceOld })
+        steps.push(Operation { resource, action: .Apply { previous: .None } })
     } else if exists && action == "update" {
         let before = previous ?? ""
         if tracked is .Some(old) && old.config == resource.config { preview.push("! drift $label\n") }

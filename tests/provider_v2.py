@@ -30,6 +30,13 @@ if operation == 'metadata':
 if os.getenv('WRONG') == operation:
     reply(protocol=1)
 config = json.loads(sys.argv[2])
+if operation == 'import':
+    name = config['id']
+    path = root / ('object-' + name)
+    if not path.exists():
+        reply(exists=False)
+    reply(exists=True, id=name, config=path.read_text(),
+          outputs=[dict(name='uid',value='generated-' + name)])
 name = config['Item']['name']
 path = root / ('object-' + name)
 outputs = [{'name':'uid', 'value':os.getenv('UID_VALUE', 'generated-' + name)}]
@@ -46,9 +53,12 @@ if operation == 'plan':
         action = 'create'
     else:
         observed = json.loads(sys.argv[3])
-        assert observed == json.loads(path.read_text())
+        old = root / ('object-' + observed['Item']['name'])
+        assert observed == json.loads(old.read_text())
         action = 'noop' if observed == config else 'update'
         if observed['Item']['name'] != name:
+            if path.exists():
+                reply(ok=False,error=dict(code='Conflict',message='occupied',retryable=False))
             action = 'replace'
     reply(action=os.getenv('ACTION', action))
 if operation == 'apply':

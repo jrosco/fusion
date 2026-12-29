@@ -1,0 +1,53 @@
+namespace fusion
+
+@derive(std.Json)
+priv struct ImportRequest {
+    id: str,
+}
+
+// Import and refresh only observe. No provider apply/destroy operation is reachable.
+priv fn observe_stack(goal: Goal, current: [Resource], approval: Approval) -> Vec<Resource> needs { Client, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if goal is .Import { provider, id } {
+        let config = std.json.encode(ImportRequest { id: id.clone() })
+        let lookup = Resource { provider: provider.clone(), id: id.clone(), config }
+        let info = metadata(lookup)?
+        if info.protocol != 2 || !supports(info, "import") {
+            fail Error { kind: .Provider, message: "$provider does not support v2 import" }
+        }
+        let request = Resource { protocol: 2, ..lookup }
+        let response = Client.request(request, "import", request.config, .None)?
+        if response.exists != .Some(true) { fail Error { kind: .Provider, message: "$provider:$id not found" } }
+        let .Some(logical) = response.id else { fail Error { kind: .Provider, message: "import omitted logical id" } }
+        if find_by_id(current, logical) is .Some { fail Error { kind: .Validation, message: "$logical is already managed" } }
+        let imported = Resource {
+            id: logical.clone(), provider: provider.clone(), protocol: 2,
+            config: observed_config(response, logical)?,
+            outputs: attributes(response, logical)?, depends_on: response.depends_on.clone(),
+        }
+        let next = current.to_vec()
+        next.push(imported)
+        let ordered = order_resources(next)?
+        std.sys.Stdio.write_out("import $provider:$id as $logical (state only)\n")?
+        if !approval.auto_import && !confirm("record this resource? [y/N] ") { fail Error { kind: .Cancelled, message: "import cancelled" } }
+        return ordered
+    }
+    let next: Vec<Resource> = []
+    let changed = false
+    for old in current {
+        let info = metadata(old)?
+        if info.protocol != 2 { fail Error { kind: .Provider, message: "refresh requires v2 for ${old.id}" } }
+        let lookup = Resource { protocol: 2, ..old.clone() }
+        let response = Client.request(lookup, "read", old.config, .None)?
+        if response.exists != .Some(true) { fail Error { kind: .Provider, message: "${old.id} missing; use plan to review recreation" } }
+        let resource = Resource {
+            config: observed_config(response, old.id)?, outputs: attributes(response, old.id)?, ..lookup
+        }
+        if resource != old {
+            changed = true
+            std.sys.Stdio.write_out("refresh ${old.provider}:${old.id} (state only)\n")?
+        }
+        next.push(resource)
+    }
+    if changed && !approval.auto_apply && !confirm("record observed state? [y/N] ") { fail Error { kind: .Cancelled, message: "refresh cancelled" } }
+    next
+}

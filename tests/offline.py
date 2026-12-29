@@ -367,4 +367,88 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('destroy','dev','--auto-apply',ok=False)
         self.assertFalse((self.root/'calls').exists())
 
+    def test_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'))
+        self.assertIn('replace',self.cli('plan','dev'))
+        self.assertIn('--allow-replace',self.apply(ok=False))
+        self.assertNotIn('destroy',self.operations())
+        self.cli('apply','dev','--auto-apply','--allow-replace')
+        self.assertFalse((self.root/'object-parent').exists())
+        self.assertTrue((self.root/'object-destination').exists())
+        self.assertIn('generated-destination',self.cli('outputs','dev'))
+        self.cli('rollback','dev','--auto-apply','--allow-replace')
+        self.assertTrue((self.root/'object-parent').exists())
+        self.assertFalse((self.root/'object-destination').exists())
+
+    def test_failed_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'))
+        self.cli('apply','dev','--allow-replace','--auto-apply',ok=False,ERROR_OP='apply')
+        self.assertEqual(self.snapshot()['stack'],[])
+        self.apply()
+        self.assertEqual(self.operations().count('destroy'),1)
+
+    def test_replace_dependency_guard(self):
+        self.install_v2()
+        self.desired(P,C)
+        self.apply()
+        self.desired(dict(resource('destination'),id='parent'),C)
+        msg = self.cli('apply','dev','--auto-apply','--allow-replace',ok=False)
+        self.assertIn('child',msg)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_no_replace_unmanaged(self):
+        self.install_v2()
+        (self.root/'object-parent').write_text(P['config'])
+        self.cli('apply','dev','--auto-apply','--auto-import','--allow-replace',
+                 ok=False,ACTION='replace')
+        self.assertNotIn('destroy',self.operations())
+
+    def test_import(self):
+        self.install_v2()
+        actual = resource('parent',version=7)['config']
+        (self.root/'object-parent').write_text(actual)
+        args = ('import','dev','mock','parent')
+        self.cli(*args,ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+        self.cli(*args,'--auto-import')
+        snap = self.snapshot()
+        self.assertEqual(snap['stack'][0]['config'],actual)
+        self.assertIn('generated-parent', self.cli('outputs','dev'))
+        self.cli(*args,'--auto-import',ok=False)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertIn('version: 7 -> 1', self.cli('plan','dev'))
+        self.assertNotIn('apply',self.operations())
+        self.assertNotIn('destroy',self.operations())
+
+    def test_import_refusal(self):
+        args = ('import','dev','mock','parent','--auto-import')
+        self.assertIn('import', self.cli(*args,ok=False))
+        self.install_v2()
+        self.assertIn('not found',self.cli(*args,ok=False))
+        self.assertIn('support',self.cli(*args,ok=False,OMIT='import'))
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_git_outputs_and_refresh(self):
+        self.remote()
+        self.install_v2()
+        self.apply()
+        (self.root/'object-parent').write_text(resource('parent',version=3)['config'])
+        self.cli('refresh','dev','--auto-apply',UID_VALUE='updated')
+        self.assertEqual(self.operations().count('apply'),1)
+        self.root = self.other
+        self.assertIn('updated',self.cli('outputs','dev'))
+        self.assertIn('version: 3 -> 1',self.cli('plan','dev'))
+
+    def test_missing_refresh(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        (self.root/'object-parent').unlink()
+        self.assertIn('missing',self.cli('refresh','dev','--auto-apply',ok=False))
+        self.assertEqual(self.snapshot(),snap)
+
 unittest.main()

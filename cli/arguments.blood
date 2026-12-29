@@ -40,7 +40,7 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
                 i += 1
                 continue
             }
-            if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" {
+            if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" && raw[i] != "--allow-replace" {
                 fail Error { kind: .Validation, message: "unknown option ${raw[i]}" }
             }
             args.push(raw[i].clone())
@@ -63,7 +63,7 @@ priv fn nth_positional(args: [str], n: u64) -> Option<str> {
     let count: u64 = 0
     let i: u64 = 1
     while i < args.len() {
-        if args[i] != "--auto-apply" && args[i] != "--auto-import" {
+        if args[i] != "--auto-apply" && args[i] != "--auto-import" && args[i] != "--allow-replace" {
             if count == n { return .Some(args[i].clone()) }
             count += 1
         }
@@ -87,12 +87,15 @@ priv fn usage() -> str {
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
+    u.push("  fusion import <stack> <provider> <id>   record an existing v2 resource [--auto-import]\n")
+    u.push("  fusion refresh <stack>                 checkpoint observed v2 state [--auto-apply]\n")
     u.push("  fusion outputs <stack>                 print recorded public provider outputs\n")
     u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
     u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --allow-replace    permit planned destroy-then-create replacements\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
     u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
     u.push("                       file — flat JSON under .fusion-state/<stack>/\n")
@@ -110,6 +113,7 @@ priv fn dispatch() -> u8 needs { Client, std.sys.Env, std.sys.Fs, std.sys.Stdio,
         let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
         let approval = Approval {
             auto_apply: has_flag(args, "--auto-apply"),
+            allow_replace: has_flag(args, "--allow-replace"),
             auto_import: has_flag(args, "--auto-import"),
         }
         if args.len() == 0 {
@@ -146,6 +150,21 @@ priv fn dispatch() -> u8 needs { Client, std.sys.Env, std.sys.Fs, std.sys.Stdio,
                 .None => fail Error { kind: .Validation, message: "pass a stack name, e.g. `fusion destroy dev`\n" },
             }
             std.sys.Stdio.write_out(reconcile(backend, name, .Destroy, approval, config.state_retention)?)?
+            0
+        } else if args[0] == "import" {
+            let .Some(name) = stack_of(args) else { fail Error { kind: .Validation, message: "import requires stack, provider and remote ID" } }
+            let .Some(provider) = nth_positional(args, 1) else { fail Error { kind: .Validation, message: "import requires a provider" } }
+            let .Some(id) = nth_positional(args, 2) else { fail Error { kind: .Validation, message: "import requires a remote ID" } }
+            if nth_positional(args, 3) is .Some || provider.is_empty() || id.is_empty() || name.is_empty() {
+                fail Error { kind: .Validation, message: "usage: fusion import <stack> <provider> <id> [--auto-import]" }
+            }
+            let goal = Goal.Import { provider, id }
+            std.sys.Stdio.write_out(reconcile(backend, name, goal, approval, config.state_retention)?)?
+            0
+        } else if args[0] == "refresh" {
+            let .Some(name) = stack_of(args) else { fail Error { kind: .Validation, message: "refresh requires a stack" } }
+            if nth_positional(args, 1) is .Some { fail Error { kind: .Validation, message: "refresh takes one stack" } }
+            std.sys.Stdio.write_out(reconcile(backend, name, .Refresh, approval, config.state_retention)?)?
             0
         } else if args[0] == "outputs" && args.len() == 2 {
             std.sys.Stdio.write_out(show_outputs(backend, args[1])?)?

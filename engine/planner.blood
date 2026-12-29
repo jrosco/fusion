@@ -3,6 +3,7 @@ namespace fusion
 priv enum Action {
     Apply { previous: Option<str> },
     Delete,
+    ReplaceOld,
     Refresh,
 }
 
@@ -32,7 +33,18 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         if info.protocol < r.protocol { fail Error { kind: .Provider, message: "cannot downgrade ${r.id}" } }
         if info.protocol == 2 {
             let change = plan_observed(r, tracked)?
-            for step in change.steps { steps.push(step.clone()) }
+            for step in change.steps {
+                if step.action is .ReplaceOld {
+                    for dependent in current {
+                        for dependency in dependent.depends_on {
+                            if dependency == r.id {
+                                fail Error { kind: .Validation, message: "cannot replace ${r.id} while ${dependent.id} depends on it" }
+                            }
+                        }
+                    }
+                }
+                steps.push(step.clone())
+            }
             preview.push(change.preview)
             if change.importing { importing = true }
             continue

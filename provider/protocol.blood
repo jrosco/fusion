@@ -12,6 +12,8 @@ priv struct Response {
     ok: bool,
     protocol: u64 = 1,
     capabilities: Vec<str> = [],
+    id: Option<str> = .None,
+    depends_on: Vec<str> = [],
     config: Option<str> = .None,
     action: Option<str> = .None,
     outputs: Option<Vec<Attribute>> = .None,
