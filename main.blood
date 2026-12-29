@@ -486,19 +486,23 @@ struct Snapshot {
 @derive(std.Json)
 struct EngineConfig {
     state_retention: u64 = 10,
+    backend: str = "file",
 }
 
-fn read_retention() -> u64 needs { std.sys.Fs } {
+fn read_engine_config() -> EngineConfig needs { std.sys.Fs } {
     let path = "fusion.json"
-    let present = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return 10 }
-    if !present { return 10 }
+    let present = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return EngineConfig {} }
+    if !present { return EngineConfig {} }
     let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => return 10,
-        std.Malformed { .. } => return 10,
+        std.sys.IoError { .. } => return EngineConfig {},
+        std.Malformed { .. } => return EngineConfig {},
     }
-    let cfg: EngineConfig = std.json.decode(text) catch { std.json.Bad { .. } => return 10 }
-    cfg.state_retention
+    std.json.decode(text) catch { std.json.Bad { .. } => return EngineConfig {} }
 }
+
+fn read_retention() -> u64 needs { std.sys.Fs } { read_engine_config().state_retention }
+
+fn read_backend() -> str needs { std.sys.Fs } { read_engine_config().backend }
 
 // --- config loading (released artifact) ------------------------------------------
 
@@ -776,9 +780,20 @@ fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_app
     "rolled back $head -> $target\n$out"
 }
 
+fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, EngineError } {
+    if backend_name != "file" && backend_name != "git" {
+        fail EngineError { why: "backend must be 'file' or 'git', not '$backend_name'\n" }
+    }
+    let cur = read_engine_config()
+    let cfg = EngineConfig { state_retention: cur.state_retention, backend: backend_name.clone() }
+    std.sys.write_text("fusion.json", std.json.encode(cfg))?
+    "engine configured: backend=$backend_name, retention=${cfg.state_retention}\n"
+}
+
 fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
+    u.push("  fusion init <backend>                  configure state backend (file or git); writes fusion.json\n")
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
@@ -801,12 +816,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 
 fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let args = std.os.args()
-    let backend = if has_flag(args, "--state-backend") && has_flag(args, "git") { StateBackend.Git } else { StateBackend.File }
+    let backend = if has_flag(args, "--state-backend") && has_flag(args, "git") {
+        StateBackend.Git
+    } else {
+        let cfg_backend = read_backend()
+        if cfg_backend == "git" { StateBackend.Git } else { StateBackend.File }
+    }
+
     try {
         if args.len() == 0 {
             std.sys.Stdio.write_out(usage())?
             1
-} else if args[0] == "plan" {
+        } else if args[0] == "init" {
+            let backend_name = if args.len() >= 2 { args[1].clone() } else { "file" }
+            std.sys.Stdio.write_out(init_run(backend_name)?)?
+            0
+        } else if args[0] == "plan" {
             let first = stack_of(args)
             let config = match first {
                 .Some(p) if std.text.contains(p, "/") => p,
