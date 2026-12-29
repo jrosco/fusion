@@ -78,24 +78,85 @@ pub fn git_remove_blob(hash: str) needs { std.sys.Process } fails { EngineError 
 
 pub fn git_read_head(stack: str) -> str needs { std.sys.Process } fails { EngineError } {
     let ref = ref_name(stack)
+    // Read the commit hash the ref points to
     let cmd = std.sys.command("git")
     std.sys.arg(mut cmd, "show-ref")
     std.sys.arg(mut cmd, "--hash")
     std.sys.arg(mut cmd, ref.clone())
-    let out = std.sys.Process.run(cmd) catch {
+    let commit_hash = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { .. } => return "",  // ref doesn't exist yet
         std.sys.IoError { .. } => fail EngineError { why: "cannot run git show-ref" },
     }
-    out.stdout.trim()
+    // Resolve commit -> tree -> snapshot.json blob hash
+    let tree_cmd = std.sys.command("git")
+    std.sys.arg(mut tree_cmd, "rev-parse")
+    std.sys.arg(mut tree_cmd, "${commit_hash.stdout.trim()}:snapshot.json")
+    let blob_hash = std.sys.Process.run(tree_cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "cannot resolve snapshot blob: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git rev-parse" },
+    }
+    blob_hash.stdout.trim()
 }
 
-pub fn git_write_head(stack: str, hash: str) needs { std.sys.Process } fails { EngineError } {
+pub fn git_write_head(stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, EngineError } {
+    // GitHub rejects refs pointing at raw blobs — they must point at commits.
+    // Wrap the snapshot blob in a lightweight commit: tree { snapshot.json → blob }.
     let ref = ref_name(stack)
-    let cmd = std.sys.command("git")
-    std.sys.arg(mut cmd, "update-ref")
-    std.sys.arg(mut cmd, ref.clone())
-    std.sys.arg(mut cmd, hash.clone())
-    let _ = std.sys.Process.run(cmd) catch {
+
+    // Build a tree object with one entry: snapshot.json -> <blob hash>
+    // git mktree reads from stdin, so we write the entry to a temp file and
+    // pipe it via a shell redirect.
+    let tmp_tree_in = "/tmp/fusion-git-tree-in"
+    std.sys.write_text(tmp_tree_in, "100644 blob $hash\tsnapshot.json\n")?
+    let tree_sh = std.sys.command("sh")
+    std.sys.arg(mut tree_sh, "-c")
+    std.sys.arg(mut tree_sh, "git mktree < $tmp_tree_in")
+    let tree_out = std.sys.Process.run(tree_sh) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git mktree failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git mktree" },
+    }
+    let tree = tree_out.stdout.trim()
+    let _ = std.sys.Fs.remove(tmp_tree_in) catch { std.sys.IoError { .. } => () }
+
+    // Create a commit pointing to that tree. Pass --author so the engine works
+    // even without user.name / user.email configured in the repo.
+    // Use -c to set author identity for this single command (no local git config needed).
+    let cmt_cmd = std.sys.command("git")
+    std.sys.arg(mut cmt_cmd, "-c")
+    std.sys.arg(mut cmt_cmd, "user.name=fusion")
+    std.sys.arg(mut cmt_cmd, "-c")
+    std.sys.arg(mut cmt_cmd, "user.email=fusion@localhost")
+    std.sys.arg(mut cmt_cmd, "commit-tree")
+    std.sys.arg(mut cmt_cmd, tree.clone())
+    std.sys.arg(mut cmt_cmd, "-m")
+    std.sys.arg(mut cmt_cmd, "fusion snapshot for stack '$stack'")
+    // If the ref already exists, parent the new commit on the old one so the
+    // chain is visible in `git log`.
+    let parent_cmd = std.sys.command("git")
+    std.sys.arg(mut parent_cmd, "show-ref")
+    std.sys.arg(mut parent_cmd, "--hash")
+    std.sys.arg(mut parent_cmd, ref.clone())
+    let parent_hash = try {
+        std.sys.Process.run(parent_cmd)?.stdout.trim()
+    } catch {
+        _ => ""   // ref doesn't exist yet — first commit
+    }
+    if !parent_hash.is_empty() {
+        std.sys.arg(mut cmt_cmd, "-p")
+        std.sys.arg(mut cmt_cmd, parent_hash)
+    }
+    let cmt_out = std.sys.Process.run(cmt_cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git commit-tree failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git commit-tree" },
+    }
+    let commit = cmt_out.stdout.trim()
+
+    // Point the ref at the new commit
+    let upd_cmd = std.sys.command("git")
+    std.sys.arg(mut upd_cmd, "update-ref")
+    std.sys.arg(mut upd_cmd, ref.clone())
+    std.sys.arg(mut upd_cmd, commit.clone())
+    let _ = std.sys.Process.run(upd_cmd) catch {
         std.sys.Nonzero { output } => fail EngineError { why: "git update-ref failed: ${output.stderr}" },
         std.sys.IoError { .. } => fail EngineError { why: "cannot run git update-ref" },
     }

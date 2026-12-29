@@ -45,7 +45,7 @@ fn backend_read_head(backend: StateBackend, stack: str) -> str needs { std.sys.F
     }
 }
 
-fn backend_write_head(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn backend_write_head(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, EngineError } {
     match backend {
         .File => file_write_head(stack, hash)?,
         .Git => git_write_head(stack, hash)?,
