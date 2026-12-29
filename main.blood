@@ -511,6 +511,17 @@ fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fails { 
     std.json.decode(out.stdout)?
 }
 
+fn find_flag_value(args: Vec<str>, name: str) -> str {
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == name && i + 1 < args.len() {
+            return args[i + 1].clone()
+        }
+        i += 1
+    }
+    ""
+}
+
 fn has_flag(args: Vec<str>, name: str) -> bool {
     let i: u64 = 1
     while i < args.len() {
@@ -521,6 +532,25 @@ fn has_flag(args: Vec<str>, name: str) -> bool {
 }
 
 // --- stack selection -------------------------------------------------------------
+
+// Return the first positional arg (not a known flag or its value). Used by init
+// where the positional is a bare "git" or "file", not a --state-backend value.
+fn first_positional(args: Vec<str>) -> str {
+    let i: u64 = 1
+    while i < args.len() {
+        // Skip flag names
+        if args[i] == "--auto-apply" || args[i] == "--auto-import" || args[i] == "--state-backend" {
+            i += 1  // skip the flag name
+            // If this flag takes a value (--state-backend), skip the value token too.
+            if i < args.len() && args[i - 1] == "--state-backend" && (args[i] == "file" || args[i] == "git") {
+                i += 1
+            }
+        } else {
+            return args[i].clone()
+        }
+    }
+    ""
+}
 
 fn nth_positional(args: Vec<str>, n: u64) -> Option<str> {
     let count: u64 = 0
@@ -781,6 +811,11 @@ fn rollback_run(backend: StateBackend, stack_name: str, args: Vec<str>, auto_app
 }
 
 fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, EngineError } {
+    // No argument: print the current config (or the default).
+    if backend_name.is_empty() {
+        let cur = read_engine_config()
+        return "current config: backend=${cur.backend}, retention=${cur.state_retention}\n"
+    }
     if backend_name != "file" && backend_name != "git" {
         fail EngineError { why: "backend must be 'file' or 'git', not '$backend_name'\n" }
     }
@@ -828,7 +863,15 @@ fn dispatch() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             std.sys.Stdio.write_out(usage())?
             1
         } else if args[0] == "init" {
-            let backend_name = if args.len() >= 2 { args[1].clone() } else { "file" }
+            // fusion init [--state-backend <backend>] [<backend>]
+            // With no arguments, show current config.
+            let backend_name = if has_flag(args, "--state-backend") {
+                let gi = find_flag_value(args, "--state-backend")
+                if gi == "file" || gi == "git" { gi } else { "" }
+            } else {
+                // First positional that isn't a flag or flag value.
+                first_positional(args)
+            }
             std.sys.Stdio.write_out(init_run(backend_name)?)?
             0
         } else if args[0] == "plan" {
