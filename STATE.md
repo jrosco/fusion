@@ -29,6 +29,40 @@ Each snapshot is a JSON object:
 
 The `parent` field forms an immutable chain — every apply links to the previous state, making rollback a single pointer move.
 
+## Configuring the Backend
+
+The backend is persisted in `fusion.json` beside your config. Choose it once and every
+command reads it from there — no flag needed.
+
+```bash
+# one-time setup
+fusion init git     # store state as git objects under refs/fusion/<stack>
+fusion init file    # store state as flat files under .fusion-state/<stack>/ (default)
+```
+
+This writes `{"state_retention":10,"backend":"git"}` to `fusion.json`. The `--state-backend`
+CLI flag still works and **overrides** the persisted value for a single command:
+
+```bash
+fusion plan dev --state-backend git   # use git this once, don't change fusion.json
+```
+
+### `fusion.json`
+
+The full engine configuration (both fields are optional):
+
+```json
+{
+  "state_retention": 10,
+  "backend": "file"
+}
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `backend` | `"file"` | `"file"` or `"git"` — which backend to use |
+| `state_retention` | `10` | How many snapshots to keep before pruning |
+
 ## File Backend (default)
 
 State lives under `.fusion-state/<stack>/`:
@@ -79,14 +113,21 @@ The ref `refs/fusion/dev` points directly at a *blob object* (not a commit, not 
 
 Locking is **optimistic**: the engine fetches the ref before apply, then pushes after. If another engine pushed in between, the push is rejected (non-fast-forward). No lock files, no external lock service.
 
-**Activate with the flag:**
+**Activate once, then forget the flag:**
+
+```bash
+fusion init git                    # persist the choice
+fusion plan dev                    # reads backend from fusion.json
+fusion apply dev
+fusion show dev
+fusion destroy dev
+fusion rollback dev
+```
+
+Or use the flag for a one-off without changing `fusion.json`:
 
 ```bash
 fusion plan dev --state-backend git
-fusion apply dev --state-backend git
-fusion show dev --state-backend git
-fusion destroy dev --state-backend git
-fusion rollback dev --state-backend git
 ```
 
 ### Inspecting state (Git backend)
@@ -153,16 +194,20 @@ This is the same mechanism that protects Git branches — no lock file, no exter
 State is **not migrated automatically**. To switch:
 
 ```bash
-# File → Git (import existing state)
-cat .fusion-state/dev/HEAD    # get the hash
-git cat-file blob <hash>      # does it exist as a git object? → no
-# Re-apply to write state into Git objects:
-fusion apply dev --state-backend git
+# Persist the new backend choice
+fusion init git     # or fusion init file
 
-# Git → File (no migration path — the git objects aren't in .fusion-state/)
-# Delete the ref and re-apply with file backend:
-git update-ref -d refs/fusion/dev
-fusion apply dev   # default file backend will create .fusion-state/dev/
+# State from the old backend still exists but the engine won't read it.
+# For a clean switch, re-apply:
+
+# File → Git
+fusion init git
+fusion apply dev    # writes new state as git objects
+
+# Git → File
+fusion init file
+git update-ref -d refs/fusion/dev   # optional: clean up git state
+fusion apply dev                    # writes new state under .fusion-state/
 ```
 
 ## Locking (both backends)
@@ -176,10 +221,10 @@ The lock is held only during cloud reconciliation (provider calls), not during t
 
 ## Pruning
 
-`fusion.json` controls how many snapshots to keep:
+Controlled by `state_retention` in `fusion.json`:
 
 ```json
-{ "state_retention": 10 }
+{ "state_retention": 10, "backend": "git" }
 ```
 
 Default: 10. After every apply, the oldest snapshots beyond the limit are removed. The chain is walked from HEAD through `parent` pointers — snapshots not reachable from the retained chain are deleted (file backend) or left for `git gc` (Git backend).
@@ -193,22 +238,34 @@ Any field whose value is a `Secret` variant (`AwsSecretsManager`, `Env`, `Plain`
 Programmatic interaction follows the same CLI:
 
 ```bash
+# One-time: persist the backend choice
+fusion init git
+
 # Plan (JSON-friendly: count lines starting with +, -, ~, !)
-fusion plan dev --state-backend git
+fusion plan dev
 
 # Apply with answers piped (import → apply)
-printf "y\ny\n" | fusion apply dev --state-backend git
+printf "y\ny\n" | fusion apply dev
 
-# Get current state as JSON
+# Override backend for a single command without changing fusion.json
+fusion plan dev --state-backend file
+
+# Get current state as JSON (git backend)
 hash=$(git show-ref --hash refs/fusion/dev)
 git cat-file blob "$hash"
 
-# List all stacks (for discovery)
+# Get current state as JSON (file backend)
+cat ".fusion-state/dev/$(cat .fusion-state/dev/HEAD).json"
+
+# List all stacks (for discovery, git backend)
 git show-ref | grep refs/fusion/ | cut -d/ -f3
 
-# Check if a stack exists
+# Check if a stack exists (git backend)
 git show-ref --verify -q refs/fusion/dev && echo "exists" || echo "no state"
 
 # Force unlock (file backend only — git backend has no lock to clear)
 rm .fusion-state/dev/.lock
+
+# Read/update backend from fusion.json without fusion init
+python3 -c "import json; d=json.load(open('fusion.json')); d['backend']='git'; json.dump(d,open('fusion.json','w'))"
 ```
