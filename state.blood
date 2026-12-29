@@ -59,17 +59,17 @@ fn backend_make_dir(backend: StateBackend, stack: str) needs { std.sys.Fs, std.s
     }
 }
 
-fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
     match backend {
         .File => file_lock(stack)?,
-        .Git => "",  // Git backend uses optimistic locking (push-time)
+        .Git => git_lock(stack)?,
     }
 }
 
-fn backend_unlock(backend: StateBackend, token: str) needs { std.sys.Fs } {
+fn backend_unlock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
     match backend {
         .File => file_unlock(token),
-        .Git => (),
+        .Git => git_unlock(stack, token)?,
     }
 }
 
@@ -133,12 +133,16 @@ pub fn read_snapshot(backend: StateBackend, stack: str, hash: str) -> str needs 
     backend_read_blob(backend, stack, hash)?
 }
 
-pub fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+pub fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
     backend_lock(backend, stack)?
 }
 
-pub fn unlock_quiet(backend: StateBackend, token: str) needs { std.sys.Fs } {
-    backend_unlock(backend, token)
+pub fn unlock_quiet(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } {
+    try {
+        backend_unlock(backend, stack, token)?
+    } catch {
+        EngineError { .. } => (),  // unlock failures should not mask apply errors
+    }
 }
 
 // Pull the latest state from the remote (git backend only). Failures are printed

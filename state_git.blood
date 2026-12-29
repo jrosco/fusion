@@ -162,6 +162,109 @@ pub fn git_write_head(stack: str, hash: str) needs { std.sys.Fs, std.sys.Process
     }
 }
 
+// --- distributed lock via git refs --------------------------------------------
+//
+// Uses a dedicated ref (refs/fusion/<stack>.lock) as a distributed mutex.
+// Acquiring the lock is an atomic compare-and-swap on the remote: if two engines
+// try to push the ref simultaneously, only one push succeeds. The loser fails
+// BEFORE touching any cloud resources.
+//
+// The lock ref points at a blob containing an identity token (hostname + timestamp)
+// so stale locks can be inspected manually.
+
+fn lock_ref(stack: str) -> str {
+    "refs/fusion/${stack}.lock"
+}
+
+pub fn git_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
+    let lref = lock_ref(stack)
+
+    // Fetch the lock ref from origin so we know about any existing lock.
+    let fetch_cmd = std.sys.command("git")
+    std.sys.arg(mut fetch_cmd, "fetch")
+    std.sys.arg(mut fetch_cmd, "origin")
+    std.sys.arg(mut fetch_cmd, "${lref}:${lref}")
+    // Ignore fetch failures — the ref might not exist yet.
+    try { let _ = std.sys.Process.run(fetch_cmd)? } catch { _ => {} }
+
+    // Check if someone already holds the lock.
+    let check_cmd = std.sys.command("git")
+    std.sys.arg(mut check_cmd, "show-ref")
+    std.sys.arg(mut check_cmd, "--verify")
+    std.sys.arg(mut check_cmd, "--quiet")
+    std.sys.arg(mut check_cmd, lref.clone())
+    let lock_exists = try { std.sys.Process.run(check_cmd)?; true } catch { _ => false }
+    if lock_exists {
+        fail EngineError { why: "stack '$stack' is locked by another engine. If this is a stale lock, delete it: git push origin --delete ${lref}" }
+    }
+
+    // Create a lock token (blob with identity info).
+    let host = std.sys.Env.var("HOSTNAME") ?? "unknown"
+    let token = "locked by $host"
+    let tmp = "/tmp/fusion-git-lock"
+    std.sys.write_text(tmp, token)?
+    let hash_cmd = std.sys.command("git")
+    std.sys.arg(mut hash_cmd, "hash-object")
+    std.sys.arg(mut hash_cmd, "-w")
+    std.sys.arg(mut hash_cmd, tmp.clone())
+    let hash_out = std.sys.Process.run(hash_cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git hash-object failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git hash-object" },
+    }
+    let blob = hash_out.stdout.trim()
+    let _ = std.sys.Fs.remove(tmp) catch { std.sys.IoError { .. } => () }
+
+    // Point the local lock ref at the blob.
+    let upd_cmd = std.sys.command("git")
+    std.sys.arg(mut upd_cmd, "update-ref")
+    std.sys.arg(mut upd_cmd, lref.clone())
+    std.sys.arg(mut upd_cmd, blob.clone())
+    let _ = std.sys.Process.run(upd_cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "git update-ref failed: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git update-ref" },
+    }
+
+    // Push the lock ref — this is the atomic compare-and-swap.
+    let push_cmd = std.sys.command("git")
+    std.sys.arg(mut push_cmd, "push")
+    std.sys.arg(mut push_cmd, "origin")
+    std.sys.arg(mut push_cmd, lref.clone())
+    let _ = std.sys.Process.run(push_cmd) catch {
+        std.sys.Nonzero { output } => {
+            if output.stderr.contains("non-fast-forward") {
+                fail EngineError { why: "stack '$stack' is locked by another engine (push rejected). Pull and retry." }
+            }
+            fail EngineError { why: "cannot push lock: ${output.stderr}" }
+        },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git push for lock" },
+    }
+
+    token
+}
+
+pub fn git_unlock(stack: str, token: str) needs { std.sys.Process } fails { EngineError } {
+    let lref = lock_ref(stack)
+
+    // Delete the local lock ref.
+    let del_cmd = std.sys.command("git")
+    std.sys.arg(mut del_cmd, "update-ref")
+    std.sys.arg(mut del_cmd, "-d")
+    std.sys.arg(mut del_cmd, lref.clone())
+    // Ignore errors — the ref might already be gone.
+    try { let _ = std.sys.Process.run(del_cmd)? } catch { _ => {} }
+
+    // Push the deletion.
+    let push_cmd = std.sys.command("git")
+    std.sys.arg(mut push_cmd, "push")
+    std.sys.arg(mut push_cmd, "origin")
+    std.sys.arg(mut push_cmd, "--delete")
+    std.sys.arg(mut push_cmd, lref.clone())
+    let _ = std.sys.Process.run(push_cmd) catch {
+        std.sys.Nonzero { output } => fail EngineError { why: "failed to unlock: ${output.stderr}" },
+        std.sys.IoError { .. } => fail EngineError { why: "cannot run git push --delete" },
+    }
+}
+
 pub fn git_pull(stack: str) needs { std.sys.Process } fails { EngineError } {
     let ref = ref_name(stack)
     let cmd = std.sys.command("git")
