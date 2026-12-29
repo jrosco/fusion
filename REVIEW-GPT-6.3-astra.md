@@ -7,12 +7,13 @@
 > - **Phase 1:** Incremental checkpoints, reverse removals, drift repair, validation, backend overrides and atomic file writes.
 > - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
 > - **Phase 3:** Shared executable plan and reconciliation, typed failure categories, injectable Blood provider service and explicit dependency edges. **Migration:** use `depends_on` or `tools/aws-config` for legacy AWS manifests. See [README](README.md).
-> - **Phase 4:** The engine supports negotiated v1/v2, live property planning, provider outputs, guarded replacement, import and refresh, per-call timeouts and structured failures. [Wire contract](PROTOCOL.md#provider-protocol-v2) · [Recovery](STATE.md#provider-state-and-recovery-locks). The separate AWS provider has not been migrated. No AWS or hosted state tests were run.
+> - **Phase 4:** The engine supports negotiated v1/v2, live property planning, provider outputs, guarded replacement, import and refresh, per-call timeouts and structured failures. [Wire contract](PROTOCOL.md#provider-protocol-v2) · [Recovery](STATE.md#provider-state-and-recovery-locks). AWS provider v0.9.0 now supports v2. No AWS or hosted state tests were run.
 > - **Phase 4 verification:** Ubuntu WSL, Blood 0.0.25: 12 Blood tests and 51 offline integration tests passed; no lint findings.
+> - **Phase 5 core verification:** Clean Ubuntu WSL export: Blood check and build, zero lint findings, 17 Blood tests and 77 offline integration tests passed. Includes file and local Git backends, actual parallel overlap, failed publication, stale source pins and saved-plan rejection. No live cloud operations.
 > - **Style review:** [Blood style guide](https://github.com/anomalyco/blood/blob/9626f2a553db190f7fb5bee6fd7f8d636e3e43c6/docs/style.md) — explicit visibility, borrowed slices, `Error.Kind`, typed actions, paired JSON entries, plural test filename and lexicon linting. Preserved the `why` wire field. The CLI still uses manual UTF-8 argument parsing, not the guide’s raw-byte path model.
 > - **Layout:** One `fusion` package with `cli/`, `engine/`, `state/` and `provider/` directories and sibling `*_tests.blood` files. See [source layout](README.md#source-layout).
 > - **Phases 1–3 verification:** Clean staged export on Ubuntu WSL, Blood 0.0.25: check and native build passed, zero lint findings, 12 Blood tests and 25 offline integration tests passed. Tests use disposable local Git remotes and mock providers, not AWS or hosted Git state.
-> - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Phase 5 remains deferred.
+> - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Additional state backends and CI/CD approval workflows remain separate.
 
 **Overall assessment:** Fusion has a solid architectural foundation. The separation between the engine, configuration and provider binaries is a good design decision, and the content-addressed state model is worth keeping.
 
@@ -1469,6 +1470,8 @@ I would address these in separate, focused changes rather than attempting one la
 ## Phase 5 — Advanced functionality
 
 ### Core engine checklist
+
+See [usage](README.md#review-and-apply-a-saved-plan), [plan and manifest formats](PROTOCOL.md) and [state migration and recovery](STATE.md). Saved plans are local and verified by reference, not standalone CI approval artifacts. Lifecycle scope is `prevent_destroy` and `retain_on_delete`. Cross-stack references consume previously recorded public outputs; they do not deploy the source stack. Execution stays serial unless `--parallelism` is requested.
 
 - [x] Saved execution plans.
 - [x] JSON plan output.

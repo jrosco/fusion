@@ -42,6 +42,48 @@ fusion show dev [snapshot-id]
 fusion rollback dev [snapshot-id]
 ```
 
+### Review and apply a saved plan
+
+```sh
+fusion plan dev ./config --json
+fusion plan dev ./config --out dev.fplan
+fusion plan show dev.fplan --json
+fusion apply dev ./config --plan dev.fplan --parallelism 4
+```
+
+Plans are **local and by reference**. Keep the original configuration program,
+providers, engine and state available. The plan records the ordered operation
+fingerprints and a report, not raw resource settings. Apply reconstructs operations
+under the lock and refuses a mismatch. It does not run commands from the plan file.
+Plans expire after 24 hours and cannot be overwritten. Create a new plan rather
+than editing one. `--plan` does not skip import, replacement or apply confirmation.
+
+`--parallelism` accepts 1–32 for apply, rollback and destroy. The default is 1.
+Independent operations may complete out of order. A failed wave stops the next
+one, not its already running peers. See [execution and recovery](STATE.md).
+
+### Protect resources and read another stack’s outputs
+
+These fields belong to the **engine manifest**, not a provider’s typed resource.
+For example, the following synthetic stamp protects `app` and reads a public
+output from a previously deployed `network` stack in the same backend:
+
+```json
+{
+  "id": "app",
+  "provider": "example/service",
+  "lifecycle": {"prevent_destroy": true},
+  "config": "{\"Service\":{\"endpoint\":{\"StackOutput\":{\"stack\":\"network\",\"resource\":\"gateway\",\"output\":\"url\"}}}}"
+}
+```
+
+Use `retain_on_delete` instead to remove the resource from tracking without
+deleting it. These are mutually exclusive. To disable a guard, leave the resource
+in the manifest, remove its guard, review the plan and explicitly apply with
+`--allow-unprotect` before removing or replacing it. The existing AWS model does
+not expose these engine fields directly; emit an extended stamp in your config
+program or use a manifest adapter. See [the manifest contract](PROTOCOL.md).
+
 ### Using v2 providers
 
 `plan` and `apply` read live properties and ask the provider to decide between

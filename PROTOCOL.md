@@ -98,6 +98,37 @@ what a "bucket" is.
 
 ---
 
+### Engine metadata, lifecycle and cross-stack references
+
+`lifecycle` is an optional top-level member of a resource stamp, distinct from
+provider-specific fields such as S3 `Bucket.lifecycle` inside the config string.
+Both flags default to false. Set at most one:
+
+| Rule | Removal from config, destroy or rollback removal | Replacement |
+| --- | --- | --- |
+| `prevent_destroy` | Refuse the plan | Refuse |
+| `retain_on_delete` | Forget the state entry without a provider destroy | Refuse |
+
+Unknown rule names fail validation. A stored guard remains effective even when
+the stamp is absent. Clearing a guard requires `apply --allow-unprotect`; neither
+`--auto-apply` nor `--allow-replace` is an override. Re-adding a retained object
+requires normal adoption. Other lifecycle strategies are not implemented.
+
+Inside the decoded `config` object, use a single-key object in place of a
+string-valued field, including within arrays:
+
+```json
+{"StackOutput":{"stack":"network","resource":"gateway","output":"url"}}
+```
+
+The engine resolves this reserved form to a JSON string before contacting the
+consumer provider. Only recorded public `outputs` are available, not arbitrary
+state fields. Use the exact logical ID and output name. The producer must already
+be deployed and reachable on the selected backend. Resolution does not deploy
+or refresh the producer. Self-references, cycles, missing outputs and stale
+transitive pins fail closed. Reconcile upstream stacks first. `sources`,
+`outputs` and `protocol` are maintained by the engine, not config inputs.
+
 ## 4. Config contract
 
 A config is a Blood program in your app repo. Its entire job is to print a JSON array of
@@ -264,8 +295,10 @@ See [the offline provider fixture](tests/provider_v2.py) and its
 ## 6. Engine commands
 
 ```
-fusion plan [stack] [config-bin]                         # render plan + field diffs + drift
-fusion apply [stack] [config-bin] [--auto-apply] [--auto-import]
+fusion plan [stack] [config-bin] [--json] [--out FILE]
+fusion plan show FILE [--json]
+fusion apply [stack] [config-bin] [--plan FILE] [--parallelism N]
+    [--auto-apply] [--auto-import] [--allow-replace] [--allow-unprotect]
 fusion destroy <stack> [--auto-apply]
 fusion show <stack> [hash]                       # current state + rollback history
 fusion rollback <stack> [hash]                   # reconcile to an earlier snapshot
@@ -283,6 +316,34 @@ fusion outputs <stack>
 - `--auto-import` skips the import confirmation (§7).
 
 ---
+
+### Plan reports and saved artifacts
+
+`plan --json` emits one schema-1 JSON report on stdout. Diagnostics are on
+stderr and errors exit nonzero. The report includes `stack`, `sources` (producer
+stack and snapshot ID), `summary` and ordered logical `operations`. Actions are
+`create`, `update`, `recreate`, `replace`, `delete`, `retain` and `refresh`.
+A destroy/create replacement counts once. `unchanged` counts desired resources
+with no operation. `imports` counts adoptions and overlaps the action counts.
+Each row includes `id`, `provider`, `action`, `adopting`, `drift` and
+`removes_protection`. Reports omit raw configs and output values, but IDs may
+still be sensitive. `--json` alone does not produce an applicable file.
+
+`--out FILE` creates a versioned, owner-only file on Linux using an exclusive
+hard link. The saved file contains the report plus ordered operation digests,
+observations, input and binary fingerprints, stack, backend identity, snapshot,
+issue time and a checksum. This is **not** a signature or CI approval mechanism.
+Keep plans private and only use trusted local config and providers. No claim is
+made about the target cloud account, since providers do not expose a common
+account identity. Use a new plan after changing credentials or environment.
+
+`apply --plan FILE` re-runs the config, observes resources and compares the
+reconstructed operations under the stack lock. It rejects altered, expired,
+wrong-stack or stale plans before mutation. V1 observations are existence-only;
+v2 supports live properties. File plans bind to the working directory and Git
+plans to the origin URL. Use explicit executable paths and the same Linux/WSL
+engine build (`/proc/self/exe`). The 24-hour expiry and checksum detect mistakes,
+not malicious edits. This is not a portable standalone deployment bundle.
 
 ## 7. Import (taking control of pre-existing resources)
 
