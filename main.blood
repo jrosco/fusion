@@ -786,8 +786,11 @@ fn usage() -> str {
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
     u.push("  fusion plugin install N PATH           register a provider binary by name\n")
     u.push("\nflags:\n")
-    u.push("  --auto-apply    run apply/destroy/rollback without confirming\n")
-    u.push("  --auto-import   adopt pre-existing cloud resources without asking\n")
+    u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
+    u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
+    u.push("                       file — flat JSON under .fusion-state/<stack>/\n")
+    u.push("                       git  — blob objects tracked via refs/fusion/<stack>\n")
     u.push("\n<stack> is auto-picked when the config defines exactly one; otherwise it's required.\n")
     u
 }
