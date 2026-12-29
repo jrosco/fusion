@@ -19,7 +19,7 @@ priv enum Goal {
 priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource]) -> str needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
-    let plan = prepare(order_resources(desired)?, current)?
+    let plan = prepare(resolve_resources(backend, stack_name, desired)?, current)?
     plan.preview.clone()
 }
 
@@ -53,7 +53,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     }
     let target = ""
     let desired: Vec<Resource> = match goal {
-        .Apply { resources } => order_resources(resources)?,
+        .Apply { resources } => resolve_resources(backend, stack, resources)?,
         .Destroy => [],
         .Refresh | .Import => fail Error { message: "unexpected observation goal" },
         .Rollback { hash } => {
@@ -88,6 +88,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         fail Error { kind: .Cancelled, message: "import cancelled" }
     }
     if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
+    verify_sources(backend, stack, desired)?
     let out = ""
     let working = current.clone()
     let last = ""

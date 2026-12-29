@@ -103,7 +103,7 @@ priv fn write_snapshot(backend: StateBackend, stack: str, resources: [Resource],
     let schema: u64 = 1
     for resource in resources {
         if resource.protocol == 2 && schema == 1 { schema = 2 }
-        if resource.lifecycle != (Lifecycle {}) { schema = 3 }
+        if resource.sources.len() > 0 || resource.lifecycle != (Lifecycle {}) { schema = 3 }
     }
     let snap = Snapshot { schema, parent: parent.clone(), stack: resources.to_vec() }
     let content = std.json.encode(snap)

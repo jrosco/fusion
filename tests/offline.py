@@ -581,4 +581,43 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
             self.apply(ok=False)
         self.assertFalse((self.root/'calls').exists())
 
+    def source(self):
+        self.install_v2()
+        (self.root/'desired').write_text(json.dumps([dict(name='network',resources=[P])]))
+        self.cli('apply','network','--auto-apply',UID_VALUE='test-output')
+
+    def consumer(self, stack='network', key='uid'):
+        ref = {'StackOutput':dict(stack=stack,resource='parent',output=key)}
+        value = dict(name='app', version=1, settings=[dict(endpoint=ref)])
+        self.desired(dict(resource('app'),config=json.dumps({'Item':value})))
+
+    def test_cross_stack(self):
+        self.source()
+        self.consumer()
+        self.apply()
+        value = json.loads((self.root/'object-app').read_text())['Item']
+        self.assertEqual(value['settings'][0]['endpoint'],'test-output')
+        self.assertIn('no changes',self.apply())
+        self.cli('refresh','network','--auto-apply',UID_VALUE='new-output')
+        self.apply()
+        self.assertIn('new-output',(self.root/'object-app').read_text())
+
+    def test_missing_reference(self):
+        self.source()
+        for name,key in [('network','absent'),('unknown','uid'),('dev','uid')]:
+            self.consumer(name,key)
+            self.apply(ok=False)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_reference_cycle(self):
+        self.source()
+        self.consumer()
+        self.apply()
+        data = json.loads((self.root/'desired').read_text())
+        data[0]['name'] = 'network'
+        data[0]['resources'][0]['config'] = json.dumps({'Item':{'name':'app','version':1,
+            'from':{'StackOutput':{'stack':'dev','resource':'app','output':'uid'}}}})
+        (self.root/'desired').write_text(json.dumps(data))
+        self.assertIn('cycle',self.cli('plan','network',ok=False))
+
 unittest.main()

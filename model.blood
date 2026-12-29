@@ -7,6 +7,12 @@ priv struct Attribute {
     value: str,
 }
 
+@derive(std.Json, Eq, Show)
+priv struct SourcePin {
+    stack: str,
+    head: str,
+}
+
 // Engine lifecycle metadata belongs to the stamp, never the provider payload.
 @derive(std.Json, Eq, Show, Copy)
 priv struct Lifecycle {
@@ -25,6 +31,7 @@ priv struct Resource {
     config: str,
     depends_on: Vec<str> = [],
     lifecycle: Lifecycle = Lifecycle {},
+    sources: Vec<SourcePin> = [],
     protocol: u64 = 1,
     outputs: Vec<Attribute> = [],
 }
