@@ -1,5 +1,12 @@
 namespace fusion
 
+// State-only provider attributes, separate from ordinary human-readable output.
+@derive(std.Json, Eq, Show)
+priv struct Attribute {
+    name: str,
+    value: str,
+}
+
 // The ENGINE — schema-agnostic. A resource is opaque {id, provider, config}; the engine
 // diffs on id, routes by provider, and shells out to provider binaries over the JSON
 // protocol. It knows nothing about what a "bucket" is, and has no dependencies.
@@ -10,6 +17,8 @@ priv struct Resource {
     provider: str,
     config: str,
     depends_on: Vec<str> = [],
+    protocol: u64 = 1,
+    outputs: Vec<Attribute> = [],
 }
 
 // A named stack — the config's unit of declaration. `load_stacks` decodes what the

@@ -305,4 +305,66 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('init','file')
         self.assertIn('timeout', self.install_v2(ok=False, SLOW='metadata'))
 
+    def snapshot(self):
+        base = self.root/'.fusion-state/dev'
+        return json.loads((base/((base/'HEAD').read_text()+'.json')).read_text())
+
+    def operations(self):
+        return (self.root/'v2.calls').read_text().splitlines()
+
+    def test_v2_refresh(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        self.assertEqual(snap['schema'], 2)
+        self.assertEqual(snap['stack'][0]['outputs'], [{'name':'uid','value':'generated-parent'}])
+        obj = self.root/'object-parent'
+        obj.write_text(resource('parent',version=8)['config'])
+        plan = self.cli('plan','dev')
+        self.assertIn('drift',plan)
+        self.assertIn('version: 8 -> 1',plan)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertEqual(self.operations().count('apply'),1)
+        self.apply()
+        self.assertEqual(json.loads(obj.read_text())['Item']['version'],1)
+        self.assertIn('no changes', self.apply())
+        self.assertEqual(self.operations().count('apply'),2)
+        obj.unlink()
+        self.apply()
+        self.assertTrue(obj.exists())
+
+    def test_v2_output_only_change(self):
+        self.install_v2()
+        self.apply()
+        self.assertIn('refresh', self.apply(UID_VALUE='new-id'))
+        self.assertIn('new-id', self.cli('outputs','dev'))
+        self.assertNotIn('new-id', self.cli('show','dev'))
+        self.assertEqual(self.operations().count('apply'),1)
+        self.cli('rollback','dev','--auto-apply',UID_VALUE='fresh-id')
+        self.assertIn('fresh-id',self.cli('outputs','dev'))
+
+    def test_v2_validation(self):
+        self.install_v2()
+        self.apply()
+        snap = self.snapshot()
+        for env in [dict(INCOMPLETE='yes'), dict(WRONG='read'), dict(ACTION='delete'),
+                    dict(DUPLICATE='yes'), dict(ACTION='create'), dict(OMIT='read')]:
+            self.apply(ok=False,**env)
+        self.assertEqual(self.snapshot(),snap)
+        self.assertEqual(self.operations().count('apply'),1)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_v2_provider_failure(self):
+        self.install_v2()
+        self.assertIn('Busy',self.apply(ok=False,ERROR_OP='apply'))
+        self.assertEqual(self.operations().count('apply'),1)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_v2_downgrade(self):
+        self.install_v2()
+        self.apply()
+        self.cli('plugin','install','mock',self.root/'provider')
+        self.cli('destroy','dev','--auto-apply',ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
 unittest.main()

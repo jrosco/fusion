@@ -27,4 +27,36 @@ if operation == 'metadata':
     if os.getenv('OMIT'):
         caps.remove(os.environ['OMIT'])
     reply(protocol=int(os.getenv('VERSION', '2')), capabilities=caps)
+if os.getenv('WRONG') == operation:
+    reply(protocol=1)
+config = json.loads(sys.argv[2])
+name = config['Item']['name']
+path = root / ('object-' + name)
+outputs = [{'name':'uid', 'value':os.getenv('UID_VALUE', 'generated-' + name)}]
+if os.getenv('DUPLICATE'):
+    outputs *= 2
+if operation == 'read':
+    if not path.exists():
+        reply(exists=False)
+    if os.getenv('INCOMPLETE'):
+        reply(exists=True)
+    reply(exists=True, config=path.read_text(), outputs=outputs)
+if operation == 'plan':
+    if len(sys.argv) == 3:
+        action = 'create'
+    else:
+        observed = json.loads(sys.argv[3])
+        assert observed == json.loads(path.read_text())
+        action = 'noop' if observed == config else 'update'
+        if observed['Item']['name'] != name:
+            action = 'replace'
+    reply(action=os.getenv('ACTION', action))
+if operation == 'apply':
+    if len(sys.argv) == 4:
+        assert json.loads(sys.argv[3]) == json.loads(path.read_text())
+    path.write_text(json.dumps(config))
+    reply(outputs=outputs)
+if operation == 'destroy':
+    path.unlink(missing_ok=True)
+    reply()
 raise AssertionError(operation)

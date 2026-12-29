@@ -87,6 +87,7 @@ priv fn usage() -> str {
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
+    u.push("  fusion outputs <stack>                 print recorded public provider outputs\n")
     u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
     u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
@@ -145,6 +146,9 @@ priv fn dispatch() -> u8 needs { Client, std.sys.Env, std.sys.Fs, std.sys.Stdio,
                 .None => fail Error { kind: .Validation, message: "pass a stack name, e.g. `fusion destroy dev`\n" },
             }
             std.sys.Stdio.write_out(reconcile(backend, name, .Destroy, approval, config.state_retention)?)?
+            0
+        } else if args[0] == "outputs" && args.len() == 2 {
+            std.sys.Stdio.write_out(show_outputs(backend, args[1])?)?
             0
         } else if args[0] == "show" {
             let name = match stack_of(args) {

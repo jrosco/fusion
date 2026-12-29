@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–3 merged (#2). Phase 4 in progress: negotiation, per-call timeouts and typed provider failures tested.**
+> **Implementation tracker — Phases 1–3 merged (#2). Phase 4 in progress: version negotiation, observed-state planning, outputs, timeouts and typed failures implemented.**
 >
 > Branch: `feat/provider-protocol-v2` · Base: `4c5cd46` · See §11 for scope. The original findings and line numbers below describe the pre-change engine.
 >
@@ -1458,8 +1458,8 @@ I would address these in separate, focused changes rather than attempting one la
 ## Phase 4 — Provider protocol v2
 
 - [x] Protocol version negotiation.
-- [ ] Resource refresh.
-- [ ] Provider-generated outputs.
+- [x] Resource refresh.
+- [x] Provider-generated outputs.
 - [ ] Explicit replacement semantics.
 - [ ] Resource imports.
 - [x] Timeouts and structured provider failures.

@@ -43,3 +43,15 @@ priv fn show_run(backend: StateBackend, stack_name: str, args: [str]) -> str nee
         .None => show_state(backend, stack_name)?,
     }
 }
+
+priv fn show_outputs(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    backend_pull(backend, stack)?
+    let resources = read_state(backend, stack)?
+    let out = ""
+    for resource in resources {
+        for field in resource.outputs {
+            out.push("${resource.id}.${field.name}: ${std.json.encode(field.value)}\n")
+        }
+    }
+    out
+}

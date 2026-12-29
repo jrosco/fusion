@@ -32,6 +32,11 @@ priv fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fai
         for name in seen {
             if s.name == name { fail Error { kind: .Validation, message: "duplicate stack: $name" } }
         }
+        for resource in s.resources {
+            if resource.protocol != 1 || resource.outputs.len() > 0 {
+                fail Error { kind: .Validation, message: "provider protocol and outputs are state-only" }
+            }
+        }
         seen.push(s.name.clone())
     }
     stacks
