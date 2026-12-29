@@ -8,9 +8,9 @@ priv fn run_provider(resource: Resource, operation: str, config: str, previous: 
     let provider = resource.provider.clone()
     let plugin = installed_plugin(provider)?
     if operation == "metadata" {
-        if plugin.protocol == 1 { return Response { ok: true } }
+        if plugin.protocol == 1 { return Response { ok: true, protocol: 1 } }
         if plugin.protocol != 2 { fail Error { kind: .Provider, message: "unsupported installed protocol" } }
-        return negotiate(provider, plugin.bin)?
+        return negotiate(provider, plugin.bin, .Pinned)?
     }
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
     invoke(plugin, operation, config, previous)?

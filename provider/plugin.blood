@@ -69,7 +69,7 @@ priv fn plugin_install(name: str, bin: str, mode: Installation) -> str needs { s
     }
     let protocol: u64 = match mode {
         .Legacy => 1,
-        .Negotiate => negotiate(name, bin)?.protocol,
+        .Negotiate => negotiate(name, bin, .Compatible)?.protocol,
     }
     kept.push(PluginEntry { name: name.clone(), bin: bin.clone(), protocol })
     std.sys.Fs.write_atomic(path, std.json.encode(kept))?

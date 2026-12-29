@@ -8,7 +8,9 @@ import time
 
 root = Path(os.environ['CLOUD'])
 if sys.argv[1] != 'metadata':
-    assert sys.argv.pop(1) == 'v2'
+    legacy = sys.argv[1] != 'v2'
+    if not legacy:
+        sys.argv.pop(1)
 operation = sys.argv[1]
 with (root/'v2.calls').open('a') as log:
     print(operation, file=log)
@@ -27,10 +29,15 @@ if os.getenv('ERROR_OP') == operation:
     reply(ok=False, error=dict(code='Busy', message='try later', retryable=True))
 if operation == 'metadata':
     assert 2 in json.loads(sys.argv[2])['protocols']
+    if os.getenv('VERSION') == '1':
+        reply(protocol=1, capabilities=['exists','apply','destroy'])
     caps = ['read', 'plan', 'apply', 'destroy', 'import']
     if os.getenv('OMIT'):
         caps.remove(os.environ['OMIT'])
     reply(protocol=int(os.getenv('VERSION', '2')), capabilities=caps)
+if legacy:
+    assert operation in ('exists','apply','destroy')
+    reply(protocol=1, exists=False)
 if os.getenv('WRONG') == operation:
     reply(protocol=1)
 config = json.loads(sys.argv[2])

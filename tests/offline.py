@@ -508,4 +508,22 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertEqual(self.operations().count('plan'),4)
         self.assertEqual(self.operations().count('apply'),1)
 
+    def test_explicit_v1_selection(self):
+        self.assertIn('protocol 1',self.install_v2(VERSION='1'))
+        self.apply()
+        self.assertEqual(self.operations(),['metadata','exists','apply'])
+
+    def test_no_silent_fallback(self):
+        self.install_v2()
+        self.assertIn('protocol', self.apply(ok=False,VERSION='1'))
+        self.assertEqual(self.operations(), ['metadata','metadata'])
+
+    def test_legacy_manifest(self):
+        path = self.root/'.fusion/plugins/manifest.json'
+        records = json.loads(path.read_text())
+        del records[0]['protocol']
+        path.write_text(json.dumps(records))
+        self.apply()
+        self.assertEqual(self.calls(), ['apply parent','apply child'])
+
 unittest.main()

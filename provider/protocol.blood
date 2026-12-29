@@ -10,7 +10,7 @@ priv struct ProviderFailure {
 @derive(std.Json)
 priv struct Response {
     ok: bool,
-    protocol: u64 = 1,
+    protocol: u64 = 0,
     capabilities: Vec<str> = [],
     id: Option<str> = .None,
     depends_on: Vec<str> = [],
@@ -30,12 +30,27 @@ priv fn supports(response: Response, operation: str) -> bool {
     false
 }
 
-priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
-    let response = invoke(PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }, "metadata", "{\"protocols\":[2]}", .None)?
-    if response.protocol != 2 {
-        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}; install without --negotiate for v1" }
+@derive(Copy)
+priv enum Offer {
+    Compatible,
+    Pinned,
+}
+
+priv fn negotiate(name: str, bin: str, mode: Offer) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
+    let offer = match mode {
+        .Compatible => "{\"protocols\":[2,1]}",
+        .Pinned => "{\"protocols\":[2]}",
     }
-    for operation in ["read", "plan", "apply", "destroy"] {
+    let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
+    let response = invoke(probe, "metadata", offer, .None)?
+    let required: Vec<str> = if response.protocol == 2 {
+        ["read", "plan", "apply", "destroy"]
+    } else if response.protocol == 1 && mode is .Compatible {
+        ["exists", "apply", "destroy"]
+    } else {
+        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}" }
+    }
+    for operation in required {
         if !supports(response, operation) {
             fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
         }
@@ -70,7 +85,8 @@ priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: 
     let response: Response = std.json.decode(result.stdout) catch {
         std.json.Bad => fail protocol_failure(operation, move "$name $operation returned invalid JSON response"),
     }
-    if operation != "metadata" && response.protocol != plugin.protocol {
+    let legacy = plugin.protocol == 1 && response.protocol == 0
+    if operation != "metadata" && !legacy && response.protocol != plugin.protocol {
         fail protocol_failure(operation, move "$name $operation protocol mismatch")
     }
     if plugin.protocol == 2 && response.ok == (response.error is .Some) {
