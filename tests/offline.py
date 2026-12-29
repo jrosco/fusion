@@ -69,6 +69,23 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         return [s for s in (self.root/'calls').read_text().splitlines()
                 if not s.startswith('exists ')]
 
+    def test_secret_rendering(self):
+        def item(marker):
+            data = dict(name='parent', version=1, key={'Plain': {'value': marker}},
+                        nested=[{'ref': {'Env': {'name': 'synthetic-name'}}}])
+            return dict(P, config=json.dumps({'Item': data}))
+
+        self.desired(item('synthetic-old'))
+        previews = [self.cli('plan', 'dev'), self.apply()]
+        first = (self.root/'.fusion-state/dev/HEAD').read_text()
+        self.desired(item('synthetic-new'))
+        previews.extend([self.cli('plan', 'dev'), self.apply(), self.cli('show', 'dev', first),
+                         self.cli('rollback', 'dev', '--auto-apply'),
+                         self.cli('destroy', 'dev', '--auto-apply')])
+        for text in previews:
+            self.assertIn('***', text)
+            self.assertNotIn('synthetic-', text)
+
     def test_invalid_config(self):
         for value in ('{', '{"backend":"bad"}', '{"state_retention":0}'):
             with self.subTest(value=value):

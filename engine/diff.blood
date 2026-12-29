@@ -34,6 +34,7 @@ priv fn compute_plan(desired: [Resource], applied: [Resource]) -> Plan {
 // strict standard is simply "config = a JSON object whose keys are the parameters".
 priv fn unwrap_body(config: str) -> Option<std.json.Value> {
     let v = std.json.Value.parse(config) catch { std.json.Bad => return .None }
+    if is_secret_value(v) { return .Some(v) }
     match v {
         .Object { values, .. } => if std.buf.len(values) > 0 { .Some(std.buf.get(values, 0).clone()) } else { .None },
         .Null | .Bool | .Number | .Str | .List => .None,
@@ -92,13 +93,16 @@ priv fn join_path(path: str, seg: str) -> str {
 }
 
 priv fn diff_value(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
-    if before.is_object() && after.is_object() {
+    if is_secret_value(before) || is_secret_value(after) {
+        if std.json.Value.encode(before) == std.json.Value.encode(after) { "" }
+        else { "    ${path}: *** -> *** (changed)\n" }
+    } else if before.is_object() && after.is_object() {
         diff_object(path, before, after)
     } else if before.is_array() && after.is_array() {
         diff_list(path, before, after)
     } else {
-        let bo = std.json.Value.encode(before)
-        let ao = std.json.Value.encode(after)
+        let bo = display_json(before)
+        let ao = display_json(after)
         if bo == ao { "" } else { "    ${path}: $bo -> $ao\n" }
     }
 }
@@ -113,7 +117,7 @@ priv fn diff_object(path: str, move before: std.json.Value, move after: std.json
     }
     for entry in old {
         if find_value(new, entry.key) is .None {
-            let encoded = std.json.Value.encode(entry.value)
+            let encoded = display_json(entry.value)
             out.push("    ${join_path(path, entry.key)}: $encoded -> null\n")
         }
     }
@@ -130,9 +134,9 @@ priv fn diff_list(path: str, move before: std.json.Value, move after: std.json.V
         if i < bi.len() && i < ai.len() {
             out.push(diff_value("$path[$i]", bi[i].clone(), ai[i].clone()))
         } else if i < ai.len() {
-            out.push("    + $path[$i]: ${std.json.Value.encode(ai[i].clone())}\n")
+            out.push("    + $path[$i]: ${display_json(ai[i])}\n")
         } else {
-            out.push("    - $path[$i]: ${std.json.Value.encode(bi[i].clone())}\n")
+            out.push("    - $path[$i]: ${display_json(bi[i])}\n")
         }
         i += 1
     }

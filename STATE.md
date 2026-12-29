@@ -144,5 +144,10 @@ git ls-remote origin refs/fusion-locks/dev
 git push --force-with-lease=refs/fusion-locks/dev:OBSERVED_OID origin :refs/fusion-locks/dev
 ```
 
+Configuration previews and diffs mask tagged `Plain`, `Env` and
+`AwsSecretsManager` values recursively, including entries inside arrays. This
+only affects rendering: it does not sanitize untagged strings, provider messages,
+public outputs or serialized JSON. Never use `Plain` for sensitive values.
+
 State stores provider configuration as submitted. Restrict access to local
 state, Git history and logs. Prefer references instead of plaintext values.
