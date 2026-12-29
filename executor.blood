@@ -1,40 +1,40 @@
 namespace fusion
 
 @derive(Copy)
-struct Approval {
+priv struct Approval {
     auto_apply: bool,
     auto_import: bool,
 }
 
-enum Goal {
+priv enum Goal {
     Apply { resources: Vec<Resource> },
     Destroy,
     Rollback { hash: Option<str> },
 }
 
-fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { Provider, std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource]) -> str needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
     let plan = prepare(order_resources(desired)?, current)?
     plan.preview.clone()
 }
 
-fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Provider, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Client, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     let lock = lock_path(backend, stack)?
     let result = reconcile_locked(backend, stack, goal, approval, retention, lock) catch {
-        EngineError { kind: .Recovery, why } => {
-            fail EngineError { kind: .Recovery, why: "$why; lock retained for recovery (see STATE.md)" }
+        Error { kind: .Recovery, message } => {
+            fail Error { kind: .Recovery, message: "$message; lock retained for recovery (see STATE.md)" }
         },
-        err => {
-            backend_unlock(backend, stack, lock) catch { EngineError { why, .. } => std.sys.Stdio.eprintln("unlock failed: $why") }
-            fail err
+        failure => {
+            backend_unlock(backend, stack, lock) catch { Error { message, .. } => std.sys.Stdio.eprintln("unlock failed: $message") }
+            fail failure
         },
     }
     backend_unlock(backend, stack, lock)?
     result
 }
 
-fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Provider, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Client, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
@@ -61,9 +61,9 @@ fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: App
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
     if plan.importing && !approval.auto_import && !confirm("import existing resources? [y/N] ") {
-        fail EngineError { kind: .Cancelled, why: "import cancelled" }
+        fail Error { kind: .Cancelled, message: "import cancelled" }
     }
-    if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail EngineError { kind: .Cancelled, why: "cancelled" } }
+    if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
     let out = ""
     let working = current.clone()
     let last = ""
@@ -71,11 +71,13 @@ fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: App
     for step in plan.steps {
         verify_lock(backend, stack, lock)?
         let r = step.resource.clone()
-        if step.delete { out.push(provider_destroy(r)?) }
-        else { out.push(provider_apply(r, step.previous)?) }
+        match step.action {
+            .Delete => out.push(provider_destroy(r)?),
+            .Apply { previous } => out.push(provider_apply(r, previous)?),
+        }
         let next: Vec<Resource> = []
         for old in working { if old.id != r.id { next.push(old.clone()) } }
-        if !step.delete { next.push(r.clone()) }
+        if step.action is .Apply { next.push(r.clone()) }
         working = next
         done += 1
         // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
@@ -98,11 +100,11 @@ fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: App
 }
 
 // Preserve the local checkpoint and block other writers if publication fails.
-fn publish(backend: StateBackend, stack: str, lock: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn publish(backend: StateBackend, stack: str, lock: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
     try {
         verify_lock(backend, stack, lock)?
         backend_push(backend, stack)?
     } catch {
-        EngineError { why, .. } => fail EngineError { kind: .Recovery, why },
+        Error { message, .. } => fail Error { kind: .Recovery, message },
     }
 }

@@ -1,6 +1,6 @@
 namespace fusion
 
-fn file_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError, std.sys.IoError } {
+priv fn file_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
     file_make_dir(stack)?
     let dir = states_dir(stack)
     let tmp = temporary("$dir/.owner.XXXXXXXXXXXX")?
@@ -8,20 +8,20 @@ fn file_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { En
     std.sys.write_text(tmp, tmp)?
     // A single hard link creates a fully initialised lock or fails on EEXIST.
     let _ = run_tool("ln", ["-T", tmp.clone(), "$dir/.lock"]) catch {
-        _ => fail EngineError { kind: .Lock, why: "cannot acquire lock for $stack" },
+        Error => fail Error { kind: .Lock, message: "cannot acquire lock for $stack" },
     }
     tmp.clone()
 }
 
-fn verify_lock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn verify_lock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let actual = match backend {
         .Git => remote_tip("refs/fusion-locks/$stack")?,
-        .File => std.sys.Fs.read_text(".fusion-state/$stack/.lock") catch { _ => fail EngineError { kind: .Lock, why: "missing lock for $stack" } },
+        .File => std.sys.Fs.read_text(".fusion-state/$stack/.lock") catch { std.sys.IoError | std.Malformed => fail Error { kind: .Lock, message: "missing lock for $stack" } },
     }
-    if actual != token { fail EngineError { kind: .Lock, why: "lost ownership of lock for $stack" } }
+    if actual != token { fail Error { kind: .Lock, message: "lost ownership of lock for $stack" } }
 }
 
-fn file_unlock(stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn file_unlock(stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
     verify_lock(.File, stack, token)?
-    std.sys.Fs.remove(".fusion-state/$stack/.lock") catch { _ => fail EngineError { kind: .Lock, why: "cannot release lock for $stack" } }
+    std.sys.Fs.remove(".fusion-state/$stack/.lock") catch { std.sys.IoError => fail Error { kind: .Lock, message: "cannot release lock for $stack" } }
 }

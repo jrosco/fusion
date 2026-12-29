@@ -5,7 +5,7 @@ namespace fusion
 // protocol. It knows nothing about what a "bucket" is, and has no dependencies.
 
 @derive(std.Json, Eq, Show)
-struct Resource {
+priv struct Resource {
     id: str,
     provider: str,
     config: str,
@@ -15,21 +15,19 @@ struct Resource {
 // A named stack — the config's unit of declaration. `load_stacks` decodes what the
 // config emits; the engine scopes state per stack name.
 @derive(std.Json, Eq, Show)
-struct Stack {
+priv struct Stack {
     name: str,
     resources: Vec<Resource>,
 }
 
-// --- content-addressed state -----------------------------------------------------
-
 @derive(std.Json, Eq, Show)
-struct Snapshot {
+priv struct Snapshot {
     schema: u64,
     parent: str,
     stack: Vec<Resource>,
 }
 
-fn find_by_id(resources: Vec<Resource>, id: str) -> Option<Resource> {
+priv fn find_by_id(resources: [Resource], id: str) -> Option<Resource> {
     for r in resources {
         if r.id == id { return .Some(r.clone()) }
     }

@@ -4,22 +4,22 @@ namespace fusion
 // creates or deletes.
 // The Secret variant names from the model — the engine recognises these JSON shapes
 // and redacts them from plan/show output.
-fn is_secret_value(v: std.json.Value) -> bool {
+priv fn is_secret_value(v: std.json.Value) -> bool {
     match v {
         .Object { keys, .. } => if std.buf.len(keys) == 1 {
             let k = std.buf.get(keys, 0).clone()
             k == "AwsSecretsManager" || k == "Env" || k == "Plain"
         } else { false },
-        _ => false,
+        .Null | .Bool | .Number | .Str | .List => false,
     }
 }
 
-fn redact_secrets(move config: str) -> str {
-    let v = std.json.Value.parse(config) catch { std.json.Bad { .. } => return config }
+priv fn redact_secrets(move config: str) -> str {
+    let v = std.json.Value.parse(config) catch { std.json.Bad => return config }
     if is_secret_value(v) { "***" } else { config }
 }
 
-fn describe_params(config: str) -> str {
+priv fn describe_params(config: str) -> str {
     let body = unwrap_body(config) ?? .Null
     let out = ""
     match body {
@@ -32,12 +32,12 @@ fn describe_params(config: str) -> str {
                 i += 1
             }
         }
-        _ => (),
+        .Null | .Bool | .Number | .Str | .List => (),
     }
     out
 }
 
-fn render_plan(p: Plan) -> str {
+priv fn render_plan(p: Plan) -> str {
     if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 && p.drift.len() == 0 {
         return "no changes — state matches config\n"
     }

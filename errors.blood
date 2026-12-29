@@ -1,7 +1,7 @@
 namespace fusion
 
 @derive(Show, Eq, Copy)
-enum FailureKind {
+priv enum Error.Kind {
     Validation,
     Provider,
     State,
@@ -12,12 +12,12 @@ enum FailureKind {
 }
 
 @derive(Show, Eq)
-struct EngineError {
-    kind: FailureKind = .State,
-    why: str,
+priv struct Error {
+    kind: Error.Kind = .State,
+    message: str,
 }
 
-fn category(kind: FailureKind) -> str {
+priv fn category(kind: Error.Kind) -> str {
     match kind {
         .Validation => "validation",
         .Provider => "provider",

@@ -1,6 +1,6 @@
 namespace fusion
 
-fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let hash = read_head(backend, stack_name)?
     if hash.is_empty() {
         return "no state yet — run `fusion apply` first\n"
@@ -18,7 +18,7 @@ fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs,
     out
 }
 
-fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let head = read_head(backend, stack_name)?
     if head.is_empty() {
         return "no state yet — run `fusion apply` first\n"
@@ -36,7 +36,7 @@ fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { s
     out
 }
 
-fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+priv fn show_run(backend: StateBackend, stack_name: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
     match nth_positional(args, 1) {
         .Some(h) => show_diff(backend, stack_name, h)?,

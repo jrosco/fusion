@@ -2,58 +2,50 @@ namespace fusion
 
 // Protocol response — what every provider prints on stdout.
 @derive(std.Json)
-struct Resp {
+priv struct Response {
     ok: bool,
     exists: Option<bool> = .None,
     output: str = "",
     why: str = "",
 }
 
-service Provider {
-    fn request(provider: str, op: str, config: str, prev: Option<str>) -> Resp fails { EngineError };
+priv service Client {
+    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
 }
 
-layer Provider.Subprocess: Provider needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    fn request(provider: str, op: str, config: str, prev: Option<str>) -> Resp fails { EngineError } {
-        run_provider(provider, op, config, prev)?
-    }
-}
-
-// --- protocol: run a provider subprocess ----------------------------------------
-
-fn run_provider(provider: str, op: str, config: str, prev: Option<str>) -> Resp needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
+priv fn run_provider(provider: str, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
     let bin = provider_bin(provider)?
     let cmd = std.sys.command(bin)
-    std.sys.arg(mut cmd, op)
+    std.sys.arg(mut cmd, operation)
     std.sys.arg(mut cmd, config)
-    match prev {
+    match previous {
         .Some(p) => std.sys.arg(mut cmd, p),
         .None => (),
     }
     let out = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => fail EngineError { kind: .Provider, why: "provider '$provider' exited non-zero: ${output.stderr}" },
-        std.sys.IoError { .. } => fail EngineError { kind: .Provider, why: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `fusion plugin install $provider <path-to-binary>`)" },
+        std.sys.Nonzero { output } => fail Error { kind: .Provider, message: "provider '$provider' exited non-zero: ${output.stderr}" },
+        std.sys.IoError => fail Error { kind: .Provider, message: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `fusion plugin install $provider <path-to-binary>`)" },
     }
     std.json.decode(out.stdout) catch {
-        std.json.Bad { .. } => fail EngineError { kind: .Provider, why: "provider '$provider' returned bad JSON" },
+        std.json.Bad => fail Error { kind: .Provider, message: "provider '$provider' returned bad JSON" },
     }
 }
 
-fn provider_exists(r: Resource) -> bool needs { Provider } fails { EngineError } {
-    let resp = Provider.request(r.provider, "exists", r.config, .None)?
-    if !resp.ok { fail EngineError { kind: .Provider, why: resp.why } }
-    match resp.exists {
+priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "exists", r.config, .None)?
+    if !response.ok { fail Error { kind: .Provider, message: response.why } }
+    match response.exists {
         .Some(value) => value,
-        .None => fail EngineError { kind: .Provider, why: "${r.provider} omitted exists for ${r.id}" },
+        .None => fail Error { kind: .Provider, message: "${r.provider} omitted exists for ${r.id}" },
     }
 }
 
-fn provider_apply(r: Resource, prev: Option<str>) -> str needs { Provider } fails { EngineError } {
-    let resp = Provider.request(r.provider, "apply", r.config, prev)?
-    if resp.ok { resp.output } else { fail EngineError { kind: .Provider, why: resp.why } }
+priv fn provider_apply(r: Resource, previous: Option<str>) -> str needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "apply", r.config, previous)?
+    if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
 }
 
-fn provider_destroy(r: Resource) -> str needs { Provider } fails { EngineError } {
-    let resp = Provider.request(r.provider, "destroy", r.config, .None)?
-    if resp.ok { resp.output } else { fail EngineError { kind: .Provider, why: resp.why } }
+priv fn provider_destroy(r: Resource) -> str needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "destroy", r.config, .None)?
+    if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
 }

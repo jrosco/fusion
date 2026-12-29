@@ -1,17 +1,17 @@
 namespace fusion
 
-fn order_resources(resources: Vec<Resource>) -> Vec<Resource> fails { EngineError } {
+priv fn order_resources(resources: [Resource]) -> Vec<Resource> fails { Error } {
     let effective: Vec<Resource> = []
     for r in resources {
-        if r.id.is_empty() || r.provider.is_empty() || find_by_id(effective, r.id) is .Some(_) {
-            fail EngineError { kind: .Validation, why: "invalid or duplicate resource: ${r.id}" }
+        if r.id.is_empty() || r.provider.is_empty() || find_by_id(effective, r.id) is .Some {
+            fail Error { kind: .Validation, message: "invalid or duplicate resource: ${r.id}" }
         }
         effective.push(r.clone())
     }
     for r in effective {
         for d in r.depends_on {
             if find_by_id(effective, d) is .None {
-                fail EngineError { kind: .Validation, why: "${r.id} depends on '$d', which is not in the config\n" }
+                fail Error { kind: .Validation, message: "${r.id} depends on '$d', which is not in the config\n" }
             }
         }
     }
@@ -25,11 +25,14 @@ fn order_resources(resources: Vec<Resource>) -> Vec<Resource> fails { EngineErro
             for d in r.depends_on {
                 if find_by_id(sorted, d) is .None { ready = false }
             }
-            if ready { sorted.push(r.clone()); progressed = true }
+            if ready {
+                sorted.push(r.clone())
+                progressed = true
+            }
             else { next.push(r.clone()) }
         }
         if !progressed {
-            fail EngineError { kind: .Validation, why: "dependency cycle detected\n" }
+            fail Error { kind: .Validation, message: "dependency cycle detected\n" }
         }
         remaining = next
     }

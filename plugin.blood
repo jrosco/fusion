@@ -1,54 +1,52 @@
 namespace fusion
 
-fn plugins_dir() -> str needs { std.sys.Env } {
+priv fn plugins_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
     "$home/.fusion/plugins"
 }
 
 
 
-fn manifest_path() -> str needs { std.sys.Env } {
+priv fn manifest_path() -> str needs { std.sys.Env } {
     let dir = plugins_dir()
     "$dir/manifest.json"
 }
 
-// --- plugin registry ------------------------------------------------------------
-
 @derive(std.Json, Eq, Show)
-struct PluginEntry {
+priv struct PluginEntry {
     name: str,
     bin: str,
 }
 
-fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EngineError } {
+priv fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Error } {
     let path = manifest_path()
     let exists = std.sys.Fs.exists(path) catch {
-        std.sys.IoError { .. } => fail EngineError { kind: .Provider, why: "cannot check plugin manifest" },
+        std.sys.IoError => fail Error { kind: .Provider, message: "cannot check plugin manifest" },
     }
     if !exists {
-        fail EngineError { kind: .Provider, why: "no plugins installed — run `fusion plugin install <name> <path>`" }
+        fail Error { kind: .Provider, message: "no plugins installed — run `fusion plugin install <name> <path>`" }
     }
     let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => fail EngineError { kind: .Provider, why: "cannot read plugin manifest" },
-        std.Malformed { .. } => fail EngineError { kind: .Provider, why: "plugin manifest is not UTF-8" },
+        std.sys.IoError => fail Error { kind: .Provider, message: "cannot read plugin manifest" },
+        std.Malformed => fail Error { kind: .Provider, message: "plugin manifest is not UTF-8" },
     }
     let entries: Vec<PluginEntry> = std.json.decode(text) catch {
-        std.json.Bad { .. } => fail EngineError { kind: .Provider, why: "plugin manifest is bad JSON" },
+        std.json.Bad => fail Error { kind: .Provider, message: "plugin manifest is bad JSON" },
     }
     for e in entries {
         if e.name == name { return e.bin.clone() }
     }
-    fail EngineError { kind: .Provider, why: "no plugin installed for provider '$name'" }
+    fail Error { kind: .Provider, message: "no plugin installed for provider '$name'" }
 }
 
-fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, EngineError } {
+priv fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
     // Reject a bad target up front — the #1 footgun is passing the clone *directory*
     // (trailing slash) instead of the built binary.
     let st = std.sys.Fs.stat(bin) catch {
-        std.sys.IoError { .. } => fail EngineError { kind: .Provider, why: "'$bin' does not exist — build the provider first, then pass its binary path" },
+        std.sys.IoError => fail Error { kind: .Provider, message: "'$bin' does not exist — build the provider first, then pass its binary path" },
     }
-    if st.kind is std.sys.FileKind.Dir {
-        fail EngineError { kind: .Provider, why: "'$bin' is a directory, not a binary — pass the built binary, e.g. .../aws-provider" }
+    if st.kind is .Dir {
+        fail Error { kind: .Provider, message: "'$bin' is a directory, not a binary — pass the built binary, e.g. .../aws-provider" }
     }
     let dir = plugins_dir()
     std.sys.Fs.make_dir_all(dir)?

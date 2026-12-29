@@ -1,6 +1,6 @@
 namespace fusion
 
-test "compute_plan diffs opaque resources by id" {
+test "opaque resources are compared by ID" {
     let desired: Vec<Resource> = [
         Resource { id: "a", provider: "aws", config: "{}" },
         Resource { id: "b", provider: "aws", config: "{\"new\":true}" },
@@ -10,12 +10,15 @@ test "compute_plan diffs opaque resources by id" {
         Resource { id: "c", provider: "aws", config: "{}" },
     ]
     let p = compute_plan(desired, applied)
-    assert p.add.len() == 1 && p.add[0].id == "a"
-    assert p.change.len() == 1 && p.change[0].after.id == "b"
-    assert p.remove.len() == 1 && p.remove[0].id == "c"
+    assert p.add.len() == 1
+    assert p.add[0].id == "a"
+    assert p.change.len() == 1
+    assert p.change[0].after.id == "b"
+    assert p.remove.len() == 1
+    assert p.remove[0].id == "c"
 }
 
-test "diff_config renders changed fields, omits unchanged" {
+test "field diffs omit unchanged values" {
     let before = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Enabled\",\"tags\":null}}"
     let after = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Suspended\",\"tags\":[{\"k\":\"v\"}]}}"
     let d = diff_config(before, after)
@@ -25,7 +28,7 @@ test "diff_config renders changed fields, omits unchanged" {
     assert !d.contains("reg:")
 }
 
-test "diff_config recurses into nested arrays and objects" {
+test "field diffs recurse into arrays and objects" {
     let before = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Enabled\"}],\"public_access_block\":{\"block_public_acls\":false}}}"
     let after = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Disabled\"}],\"public_access_block\":{\"block_public_acls\":true}}}"
     let d = diff_config(before, after)
@@ -34,15 +37,15 @@ test "diff_config recurses into nested arrays and objects" {
     assert !d.contains("id:")  // the unchanged lifecycle id is omitted
 }
 
-test "has_flag finds --auto-* after the command" {
-    let a: Vec<str> = ["apply", "./cfg", "--auto-apply"]
+test "automatic approval flags follow the command" {
+    let a: Vec<str> = ["apply", "./config", "--auto-apply"]
     assert has_flag(a, "--auto-apply")
     assert !has_flag(a, "--auto-import")
     let d: Vec<str> = ["destroy", "--auto-apply"]
     assert has_flag(d, "--auto-apply")
 }
 
-test "config_of returns the second positional, skipping flags" {
+test "the second positional selects the config binary" {
     let a: Vec<str> = ["apply"]
     assert config_of(a) == "./config"
     let b: Vec<str> = ["apply", "dev", "./my-config"]
@@ -53,7 +56,7 @@ test "config_of returns the second positional, skipping flags" {
     assert config_of(e) == "./config"
 }
 
-test "read_retention reads fusion.json or defaults to 10" {
+test "retention defaults to ten unless configured" {
     provide { std.sys.MemFs } {
         assert read_engine_config()?.state_retention == 10
         std.sys.write_text("fusion.json", "{\"state_retention\": 5}")?
@@ -61,7 +64,7 @@ test "read_retention reads fusion.json or defaults to 10" {
     }
 }
 
-test "order_resources sorts dependencies first and rejects missing deps" {
+test "dependencies precede dependents and missing dependencies are rejected" {
     let a = Resource { id: "a", provider: "aws", config: "{}" }
     let b = Resource { id: "b", provider: "aws", config: "{}", depends_on: ["a"] }
     let ordered = order_resources([b, a])?
@@ -73,12 +76,12 @@ test "order_resources sorts dependencies first and rejects missing deps" {
         order_resources([c])?
         false
     } catch {
-        EngineError { .. } => true,
+        Error => true,
     }
     assert failed
 }
 
-test "destroy order is reverse of apply order (dependents first)" {
+test "destroy visits dependents first" {
     let role = Resource { id: "role:app", provider: "aws", config: "{}" }
     let bucket = Resource { id: "bucket:b", provider: "aws", config: "{}", depends_on: ["role:app"] }
     let ordered = order_resources([bucket, role])?
@@ -87,7 +90,7 @@ test "destroy order is reverse of apply order (dependents first)" {
     assert ordered[1].id == "role:app"
 }
 
-test "prune_history keeps only the last N and tolerates re-pruning" {
+test "repeated pruning keeps the configured history depth" {
     provide { std.sys.MemFs, std.sys.SystemProcess } {
         let st = "test"
         let be = StateBackend.File
@@ -110,18 +113,30 @@ test "prune_history keeps only the last N and tolerates re-pruning" {
     }
 }
 
-layer Provider.Missing: Provider {
-    fn request(provider: str, op: str, config: str, prev: Option<str>) -> Resp fails { EngineError } {
-        if op != "exists" { fail EngineError { why: "unexpected mutation while planning" } }
-        Resp { ok: true, exists: .Some(false) }
+priv layer Client.Missing: Client {
+    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+        if operation != "exists" { fail Error { message: "unexpected mutation while planning" } }
+        Response { ok: true, exists: .Some(false) }
     }
 }
 
 test "drift is planned without process access or stale previous configuration" {
-    provide { Provider.Missing } {
+    provide { Client.Missing } {
         let r = Resource { id: "one", provider: "stub", config: "{}" }
         let p = prepare([r.clone()], [r])?
         assert p.steps.len() == 1
-        assert p.steps[0].previous is .None
+        assert p.steps[0].action is .Apply { previous: .None }
     }
+}
+
+test "a removed field keeps its previous value in the diff" {
+    let before = "{\"Item\":{\"label\":\"old\",\"count\":1}}"
+    let after = "{\"Item\":{\"count\":1}}"
+    assert diff_config(before, after).contains("label: \"old\" -> null")
+}
+
+test "provider failures preserve the protocol reason field" {
+    let response: Response = std.json.decode("{\"ok\":false,\"why\":\"not found\"}")?
+    assert !response.ok
+    assert response.why == "not found"
 }
