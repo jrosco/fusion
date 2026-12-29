@@ -5,6 +5,7 @@ namespace fusion
 @derive(std.Json)
 priv struct Config {
     state_retention: u64 = 10,
+    provider_timeout_ms: u64 = 120000,
     backend: str = "file",
 }
 
@@ -15,6 +16,9 @@ priv fn read_engine_config() -> Config needs { std.sys.Fs } fails { Error } {
     let text = std.sys.Fs.read_text(path) catch { std.sys.IoError | std.Malformed => fail Error { kind: .Validation, message: "cannot read fusion.json" } }
     let config: Config = std.json.decode(text) catch { std.json.Bad => fail Error { kind: .Validation, message: "invalid fusion.json" } }
     if config.backend != "file" && config.backend != "git" { fail Error { kind: .Validation, message: "invalid backend in fusion.json" } }
+    if config.provider_timeout_ms == 0 || config.provider_timeout_ms > 3600000 {
+        fail Error { kind: .Validation, message: "provider_timeout_ms must be 1..3600000" }
+    }
     if config.state_retention == 0 { fail Error { kind: .Validation, message: "state_retention must be positive" } }
     config
 }
@@ -75,7 +79,7 @@ priv fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.
         fail Error { kind: .Validation, message: "backend must be 'file' or 'git', not '$backend_name'\n" }
     }
     let cur = read_engine_config()?
-    let config = Config { state_retention: cur.state_retention, backend: backend_name.clone() }
+    let config = Config { provider_timeout_ms: cur.provider_timeout_ms, state_retention: cur.state_retention, backend: backend_name.clone() }
     std.sys.write_text("fusion.json", std.json.encode(config))?
     "engine configured: backend=$backend_name, retention=${config.state_retention}\n"
 }

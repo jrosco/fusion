@@ -1,0 +1,66 @@
+namespace fusion
+
+@derive(std.Json)
+priv struct ProviderFailure {
+    code: str,
+    message: str,
+    retryable: bool,
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool,
+    protocol: u64 = 1,
+    capabilities: Vec<str> = [],
+    exists: Option<bool> = .None,
+    output: str = "",
+    why: str = "",
+    error: Option<ProviderFailure> = .None,
+}
+
+priv fn supports(response: Response, operation: str) -> bool {
+    for capability in response.capabilities {
+        if capability == operation { return true }
+    }
+    false
+}
+
+priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Process, std.sys.Fs } fails { Error } {
+    let response = invoke(PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }, "metadata", "{\"protocols\":[2]}", .None)?
+    if response.protocol != 2 {
+        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}; install without --negotiate for v1" }
+    }
+    for operation in ["read", "plan", "apply", "destroy"] {
+        if !supports(response, operation) {
+            fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
+        }
+    }
+    response
+}
+
+priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let name = plugin.name.clone()
+    let bin = plugin.bin.clone()
+    let settings = read_engine_config()?
+    let command = std.sys.command(bin)
+    std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
+    std.sys.arg(mut command, operation)
+    std.sys.arg(mut command, config)
+    if previous is .Some(value) { std.sys.arg(mut command, value) }
+    let result = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail Error { kind: .Provider, message: "$name $operation timeout after ${settings.provider_timeout_ms}ms" },
+        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" },
+    }
+    if result.timed_out { fail Error { kind: .Provider, message: "$name $operation timeout after ${settings.provider_timeout_ms}ms" } }
+    if !(result.status is .Code { code: 0 }) {
+        fail Error { kind: .Provider, message: "$name $operation exited non-zero: ${result.stderr}" }
+    }
+    let response: Response = std.json.decode(result.stdout) catch {
+        std.json.Bad => fail Error { kind: .Provider, message: "$name $operation returned invalid JSON response" },
+    }
+    if response.error is .Some(problem) {
+        fail Error { kind: .Provider, message: "$name $operation [${problem.code}] ${problem.message} (retryable=${problem.retryable})" }
+    }
+    if !response.ok { fail Error { kind: .Provider, message: "$name $operation failed: ${response.why}" } }
+    response
+}

@@ -35,6 +35,11 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
             }
             backend = .Some(raw[i].clone())
         } else {
+            if raw[i] == "--negotiate" && i == 4 && raw.len() == 5 && raw[0] == "plugin" && raw[1] == "install" {
+                args.push(raw[i].clone())
+                i += 1
+                continue
+            }
             if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" {
                 fail Error { kind: .Validation, message: "unknown option ${raw[i]}" }
             }
@@ -84,7 +89,7 @@ priv fn usage() -> str {
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
     u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
-    u.push("  fusion plugin install N PATH           register a provider binary by name\n")
+    u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
@@ -156,7 +161,7 @@ priv fn dispatch() -> u8 needs { Client, std.sys.Env, std.sys.Fs, std.sys.Stdio,
             std.sys.Stdio.write_out(reconcile(backend, name, .Rollback { hash: nth_positional(args, 1) }, approval, config.state_retention)?)?
             0
         } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
-            std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
+            std.sys.Stdio.write_out(plugin_install(args[2], args[3], if has_flag(args, "--negotiate") { .Negotiate } else { .Legacy })?)?
             0
         } else {
             std.sys.Stdio.write_out(usage())?

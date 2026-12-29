@@ -280,4 +280,29 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('rollback','dev',head,'--auto-apply',ok=False)
         self.assertEqual((self.root/'.fusion-state/dev/.lock').read_text(),'in-use')
 
+    def install_v2(self, **kwargs):
+        self.script('v2', Path(__file__).with_name('provider_v2.py').read_text())
+        self.desired(P)
+        return self.cli('plugin','install','mock',self.root/'v2','--negotiate',**kwargs)
+
+    def test_negotiation(self):
+        self.assertIn('protocol 2', self.install_v2())
+        manifest = json.loads((self.root/'.fusion/plugins/manifest.json').read_text())
+        self.assertEqual(manifest[0]['protocol'], 2)
+
+    def test_rejected_negotiation(self):
+        self.assertIn('unsupported', self.install_v2(ok=False, VERSION='3'))
+        self.assertIn('plan', self.install_v2(ok=False, OMIT='plan'))
+        self.apply()  # original v1 installation remains usable
+
+    def test_protocol_error(self):
+        msg = self.install_v2(ok=False, ERROR_OP='metadata')
+        for field in ('mock', 'metadata', 'Busy', 'try later', 'retryable=true'):
+            self.assertIn(field, msg)
+
+    def test_timeout(self):
+        (self.root/'fusion.json').write_text('{"provider_timeout_ms":250}')
+        self.cli('init','file')
+        self.assertIn('timeout', self.install_v2(ok=False, SLOW='metadata'))
+
 unittest.main()
