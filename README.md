@@ -20,6 +20,18 @@ using Git state or recovering an interrupted deployment.
 fusion plugin install aws ./aws-provider
 ```
 
+Providers installed without a flag use the unchanged v1 command line. For a
+provider implementing [metadata negotiation](PROTOCOL.md#provider-protocol-v2):
+
+```console
+fusion plugin install vendor/resource /absolute/path/to/provider --negotiate
+```
+
+This runs the binary, verifies its selected protocol and capabilities, then
+records the selection. Existing AWS binaries do not acquire v2 capabilities by
+upgrading the engine. Use ordinary installation unless the provider supports
+negotiation. Back up state before migrating; older engines cannot read schema 2.
+
 ## Usage
 
 ```console
@@ -29,6 +41,26 @@ fusion destroy dev
 fusion show dev [snapshot-id]
 fusion rollback dev [snapshot-id]
 ```
+
+### Using v2 providers
+
+`plan` and `apply` read live properties and ask the provider to decide between
+create, update, no-op and replacement. A `-/+` step **destroys before creating**.
+It requires `--allow-replace` in addition to normal confirmation, even with
+`--auto-apply`. Fusion refuses to replace resources with tracked dependents.
+
+```console
+fusion import dev vendor/resource remote-id
+fusion refresh dev
+fusion outputs dev
+```
+
+`import` records one existing resource without applying configuration. Add its
+logical ID and configuration to the desired stack **before the next apply**, or
+Fusion will plan its removal. `refresh` records observed properties and outputs
+for a fully v2 stack without changing the cloud. `outputs` displays recorded
+public attributes; it does not invoke providers. The next `plan` still compares
+live infrastructure against the desired configuration.
 
 ### Migration: explicit dependencies
 

@@ -139,7 +139,7 @@ fusion plan ./fusion-config
 
 ---
 
-## 5. Plugin contract
+## 5. Plugin contract (v1)
 
 A plugin is a standalone executable that speaks a three-op protocol. **One binary per
 resource kind** — `provider` is `<vendor>/<resource>` (e.g. `aws/s3`, `aws/iam`), and each
@@ -189,6 +189,78 @@ up `provider` → binary path there and spawns it per op.
 
 ---
 
+## Provider protocol v2
+
+### Installation and compatibility
+
+`fusion plugin install NAME PATH` assumes v1 and never probes the executable.
+Old registry entries without `protocol` are v1. Add `--negotiate` at the end to
+invoke `PATH metadata '{"protocols":[2,1]}'`. Return one JSON object on stdout:
+
+```json
+{"ok":true,"protocol":2,"capabilities":["read","plan","apply","destroy","import"]}
+```
+
+Select an offered version. For v2 the first four capabilities are mandatory;
+`import` is optional. An explicit v1 selection requires `exists`, `apply` and
+`destroy`. Missing or incompatible declarations fail without replacing the old
+installation. Before planning work with a v2 plugin Fusion requests metadata
+again with `{"protocols":[2]}`. It will not silently fall back to v1.
+
+### Calls
+
+Each row lists the argv **after** the executable. JSON arguments are single
+strings. `desired`, `lookup` and `observed` are provider config JSON, not the
+stack envelope. v2 data calls have a literal `v2` prefix. Every successful
+response includes `"protocol":2,"ok":true` in addition to these fields:
+
+| Arguments | Required result | Semantics |
+| --- | --- | --- |
+| `v2 read lookup` | `exists`; if true, `config` and `outputs` | Read using stored config, or desired config when untracked. |
+| `v2 plan desired [observed]` | `action` | Read-only. Return `create` if absent; otherwise `noop`, `update` or `replace`. |
+| `v2 apply desired [observed]` | `outputs` | Reconcile. Create has no previous config. Optional `output` is human-readable text. |
+| `v2 destroy lookup` | No additional fields | Idempotent deletion. Optional `output` is human-readable text. |
+| `v2 import {"id":"remote-id"}` | `exists`; if true, `id`, `config`, `outputs` | Read-only. Return the logical ID and actual config. Optional `depends_on` lists managed IDs. |
+
+`config` in a response is a JSON **string encoding an object**. `outputs` is an
+array of unique, nonempty names and string values (`[]` if none). Example read:
+
+```json
+{"protocol":2,"ok":true,"exists":true,"config":"{\"Item\":{\"name\":\"demo\",\"version\":1}}","outputs":[{"name":"uid","value":"item-42"}]}
+```
+
+Return stable output ordering. Never return secrets in outputs, observed
+configuration, diagnostics or human summaries. `fusion outputs STACK` prints
+stored values; automatic substitution into other resources is not supported.
+
+The provider owns semantic comparison, normalization and immutable-property
+rules. A `noop` can still update recorded outputs. The provider must reject an
+occupied replacement destination and unsafe operations. Replacement is two
+separate calls: destroy observed, checkpoint absence, apply desired. Fusion
+requires `--allow-replace`, refuses replacement during adoption or with tracked
+dependents, and does not implement create-before-destroy. Changing provider
+names under one logical ID still requires migration.
+
+### Failures and timeouts
+
+Report a known rejection with exit status zero and a structured response:
+
+```json
+{"protocol":2,"ok":false,"error":{"code":"Busy","message":"try later","retryable":true}}
+```
+
+Only retryable v2 errors from `metadata`, `read`, `plan` and `import` are
+retried, at most twice, after 100 ms and 200 ms. No automatic mutation retries.
+Set `provider_timeout_ms` in `fusion.json` (default 120000, range 1–3600000)
+for each provider subprocess, including v1. This is not a whole-plan timeout.
+Use a nonzero exit for unknown mutation outcomes, not a known rejection;
+see [recovery locks](STATE.md#provider-state-and-recovery-locks).
+
+See [the offline provider fixture](tests/provider_v2.py) and its
+[integration tests](tests/offline.py) for executable examples.
+
+---
+
 ## 6. Engine commands
 
 ```
@@ -197,7 +269,10 @@ fusion apply [stack] [config-bin] [--auto-apply] [--auto-import]
 fusion destroy <stack> [--auto-apply]
 fusion show <stack> [hash]                       # current state + rollback history
 fusion rollback <stack> [hash]                   # reconcile to an earlier snapshot
-fusion plugin install <name> <binary-path>       # register a provider
+fusion plugin install <name> <binary-path> [--negotiate]
+fusion import <stack> <provider> <id> [--auto-import]
+fusion refresh <stack> [--auto-apply]
+fusion outputs <stack>
 ```
 
 - `plan` is **read-only**. It prints the diff and what would change.
