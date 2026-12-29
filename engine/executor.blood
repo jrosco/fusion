@@ -4,6 +4,7 @@ namespace fusion
 priv struct Approval {
     auto_apply: bool,
     allow_replace: bool,
+    parallelism: u64,
     unprotect: bool,
     auto_import: bool,
 }
@@ -31,7 +32,7 @@ priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], op
     plan.preview.clone()
 }
 
-priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
+priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { std.tasks.Tasks, Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     let lock = lock_path(backend, stack)?
     let result = reconcile_locked(backend, stack, goal, approval, retention, lock) catch {
         Error { kind: .Recovery, message } => {
@@ -46,7 +47,7 @@ priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Appro
     result
 }
 
-priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
+priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { std.tasks.Tasks, Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
@@ -106,59 +107,33 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         verify_plan(saved, context, prepare(desired, current)?, desired, current)?
     }
     verify_sources(backend, stack, desired)?
-    let out = ""
-    let working = current.clone()
-    let last = ""
-    let done: u64 = 0
-    for step in plan.steps {
-        verify_lock(backend, stack, lock)?
-        let r = step.resource.clone()
-        let saved: Option<Resource> = match step.action {
-            .Delete | .ReplaceOld => {
-                out.push(provider_destroy(r)?)
-                .None
-            },
-            .Retain => .None,
-            .Refresh => .Some(r.clone()),
-            .Apply { previous } => {
-                let response = provider_apply(r, previous)?
-                out.push(response.output)
-                let outputs: Vec<Attribute> = if r.protocol == 2 {
-                    attributes(response, r.id) catch {
-                        Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
-                    }
-                } else { [] }
-                .Some(Resource { outputs, ..r.clone() })
-            },
-        }
-        let next: Vec<Resource> = []
-        for old in working { if old.id != r.id { next.push(old.clone()) } }
-        if saved is .Some(item) { next.push(item.clone()) }
-        working = next
-        done += 1
-        // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
-        if done < plan.steps.len() {
-            let partial = write_snapshot(backend, stack, working, base)?
-            publish(backend, stack, lock)?
-            if !last.is_empty() && last != partial { backend_remove_blob(backend, stack, last)? }
-            last = partial
-        }
+    let run = Run { backend, stack: stack.clone(), lock: lock.clone(), base: base.clone(), total: plan.steps.len() }
+    let progress = execute_steps(run, plan.steps, desired, current, approval.parallelism)?
+    let tip = finalize(run, progress.working, desired, target) catch {
+        Error { message, .. } => fail Error { kind: .Recovery, message },
+        std.sys.IoError => fail Error { kind: .Recovery, message: "failed to persist final checkpoint" },
     }
-    if done == 0 { verify_lock(backend, stack, lock)? }
+    if !progress.last.is_empty() && progress.last != tip { backend_remove_blob(backend, stack, progress.last)? }
+    prune_history(backend, stack, retention)?
+    "applied -> $tip\n${progress.output}"
+}
+
+priv fn finalize(run: Run, working: [Resource], desired: Vec<Resource>, target: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    verify_lock(run.backend, run.stack, run.lock)?
     // Never restore stale output values from a historical snapshot.
     let final_state: Vec<Resource> = []
     for item in desired {
         let .Some(actual) = find_by_id(working, item.id) else { fail Error { kind: .Recovery, message: "incomplete state for ${item.id}" } }
         final_state.push(actual.clone())
     }
-    let tip = if target.is_empty() || final_state != desired { write_snapshot(backend, stack, final_state, base)? } else {
-        backend_write_head(backend, stack, target)?
+    let tip = if target.is_empty() || final_state != desired {
+        write_snapshot(run.backend, run.stack, final_state, run.base)?
+    } else {
+        backend_write_head(run.backend, run.stack, target)?
         target.clone()
     }
-    publish(backend, stack, lock)?
-    if !last.is_empty() && last != tip { backend_remove_blob(backend, stack, last)? }
-    prune_history(backend, stack, retention)?
-    "applied -> $tip\n$out"
+    publish(run.backend, run.stack, run.lock)?
+    tip
 }
 
 // Preserve the local checkpoint and block other writers if publication fails.

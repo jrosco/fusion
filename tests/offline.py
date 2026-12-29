@@ -37,6 +37,13 @@ name = item['name']
 path = root / ('live-' + name)
 with (root/'calls').open('a') as log:
     print(op, name, file=log)
+if os.getenv('TRACE') and op != 'exists':
+    import time
+    with (root/'events').open('a') as events:
+        print('start',name,file=events)
+    time.sleep(0.25)
+    with (root/'events').open('a') as events:
+        print('finish',name,file=events)
 if os.getenv('FAIL') == op + ':' + name:
     sys.exit(1)
 if op == 'apply':
@@ -733,5 +740,88 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.desired(dict(P,config=desired['config'].replace('synthetic-secret','changed')))
         self.apply_plan(ok=False)
         self.assertEqual(self.calls(),[])
+
+    def test_parallel_waves(self):
+        self.desired(P, resource('peer'), resource('third'), C)
+        for op in ('apply','destroy'):
+            self.cli(op,'dev','--parallelism','2','--auto-apply',TRACE='1')
+            active = set()
+            peak = 0
+            events = self.root/'events'
+            lines = events.read_text().splitlines()
+            for line in lines:
+                event,name = line.split()
+                if event == 'start':
+                    active.add(name)
+                    peak = max(peak,len(active))
+                else:
+                    active.remove(name)
+            self.assertEqual(peak,2,lines)
+            self.assertFalse(active)
+            first,last = ('parent','child') if op=='apply' else ('child','parent')
+            self.assertLess(lines.index('finish '+first),lines.index('start '+last))
+            events.unlink()
+
+    def test_parallel_partial_failure(self):
+        self.desired(P,resource('peer'),C)
+        self.cli('apply','dev','--parallelism','2','--auto-apply',ok=False,FAIL='apply:parent',TRACE='1')
+        self.assertEqual([r['id'] for r in self.snapshot()['stack']],['peer'])
+        self.assertNotIn('apply child',self.calls())
+        self.apply()
+        self.assertEqual(self.calls().count('apply peer'),1)
+
+    def test_parallel_limits(self):
+        for value in ['0','33','bad','-3']:
+            self.cli('apply','dev','--parallelism',value,'--auto-apply',ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_parallel_git(self):
+        self.remote()
+        self.desired(P,resource('peer'),C)
+        self.cli('apply','dev','--parallelism','2','--auto-apply',TRACE='1')
+        self.root = self.other
+        self.assertIn('resources (3)',self.cli('show','dev'))
+
+    def test_parallel_publish_failure(self):
+        self.remote()
+        self.desired(P,resource('peer'),C)
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        msg = self.cli('apply','dev','--parallelism','2','--auto-apply',ok=False,TRACE='1')
+        self.assertIn('[recovery]',msg)
+        self.assertNotIn('apply child',self.calls())
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+
+    def test_recheck_source_during_approval(self):
+        self.source()
+        self.consumer()
+        p = sp.Popen([BIN,'apply','dev'],cwd=self.root,env=self.env,
+                     stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        import select
+        self.assertTrue(select.select([p.stdout],[],[],5)[0])
+        self.assertIn('mock:app',p.stdout.readline())
+        self.cli('refresh','network','--auto-apply',UID_VALUE='changed')
+        _,err = p.communicate('y\n',timeout=10)
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('changed',err)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_final_checkpoint_failure(self):
+        self.desired(P)
+        self.script('provider', (self.root/'provider').read_text().replace(
+            "path.write_text(str(item['version']))",
+            "path.write_text(str(item['version']))\n    (root/'.fusion-state/dev/HEAD').mkdir()"))
+        msg = self.apply(ok=False)
+        self.assertIn('[recovery]',msg)
+        self.assertTrue((self.root/'live-parent').exists())
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+
+    def test_unchanged_dependency_barrier(self):
+        self.desired(P,C,resource('leaf','child'))
+        self.apply()
+        self.desired(resource('parent',version=2),C,resource('leaf','child',version=2))
+        self.cli('apply','dev','--auto-apply','--parallelism','4',TRACE='1')
+        self.assertEqual((self.root/'events').read_text().splitlines(),
+            ['start parent','finish parent','start leaf','finish leaf'])
 
 unittest.main()

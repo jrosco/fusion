@@ -20,7 +20,10 @@ priv struct PluginEntry {
 }
 
 priv fn installed_plugin(name: str) -> PluginEntry needs { std.sys.Fs, std.sys.Env } fails { Error } {
-    let path = manifest_path()
+    lookup_plugin(manifest_path(), name)?
+}
+
+priv fn lookup_plugin(path: str, name: str) -> PluginEntry needs { std.sys.Fs } fails { Error } {
     let exists = std.sys.Fs.exists(path) catch {
         std.sys.IoError => fail Error { kind: .Provider, message: "cannot check plugin manifest" },
     }
