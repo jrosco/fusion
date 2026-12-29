@@ -1,0 +1,26 @@
+namespace fusion
+
+fn file_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError, std.sys.IoError } {
+    let dir = states_dir(stack)
+    let tmp = temporary("$dir/.owner.XXXXXXXXXXXX")?
+    defer clean_temp(tmp)
+    std.sys.write_text(tmp, tmp)?
+    // A single hard link creates a fully initialised lock or fails on EEXIST.
+    let _ = run_tool("ln", ["-T", tmp.clone(), "$dir/.lock"]) catch {
+        _ => fail EngineError { why: "cannot acquire lock for $stack" },
+    }
+    tmp.clone()
+}
+
+fn verify_lock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let actual = match backend {
+        .Git => remote_tip("refs/fusion-locks/$stack")?,
+        .File => std.sys.Fs.read_text(".fusion-state/$stack/.lock") catch { _ => fail EngineError { why: "missing lock for $stack" } },
+    }
+    if actual != token { fail EngineError { why: "lost ownership of lock for $stack" } }
+}
+
+fn file_unlock(stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    verify_lock(.File, stack, token)?
+    std.sys.Fs.remove(".fusion-state/$stack/.lock") catch { _ => fail EngineError { why: "cannot release lock for $stack" } }
+}

@@ -59,7 +59,7 @@ fn prepare(desired: Vec<Resource>, current: Vec<Resource>) -> ExecutionPlan need
 }
 
 fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { EngineError } {
-    pull_state(backend, stack_name)
+    backend_pull(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
     let plan = prepare(order_resources(desired)?, current)?
     plan.preview.clone()
@@ -67,8 +67,18 @@ fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> s
 
 fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, auto_import: bool, retention: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
     let lock = lock_path(backend, stack)?
-    defer unlock_quiet(backend, stack, lock)
-    pull_state(backend, stack)
+    let result = reconcile_locked(backend, stack, goal, auto_apply, auto_import, retention, lock) catch {
+        err => {
+            backend_unlock(backend, stack, lock) catch { EngineError { why } => std.sys.Stdio.eprintln("unlock failed: $why") }
+            fail err
+        },
+    }
+    backend_unlock(backend, stack, lock)?
+    result
+}
+
+fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, auto_import: bool, retention: u64, lock: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+    backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
     let target = ""
@@ -102,6 +112,7 @@ fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, au
     let last = ""
     let done: u64 = 0
     for step in plan.steps {
+        verify_lock(backend, stack, lock)?
         let r = step.resource.clone()
         if step.delete { out.push(provider_destroy(r)?) }
         else { out.push(provider_apply(r, step.previous)?) }
@@ -113,16 +124,17 @@ fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, au
         // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
         if done < plan.steps.len() {
             let partial = write_snapshot(backend, stack, working, base)?
-            push_state(backend, stack)
+            backend_push(backend, stack)?
             if !last.is_empty() && last != partial { backend_remove_blob(backend, stack, last)? }
             last = partial
         }
     }
+    verify_lock(backend, stack, lock)?
     let tip = if target.is_empty() { write_snapshot(backend, stack, desired, base)? } else {
         backend_write_head(backend, stack, target)?
         target.clone()
     }
-    push_state(backend, stack)
+    backend_push(backend, stack)?
     if !last.is_empty() && last != tip { backend_remove_blob(backend, stack, last)? }
     prune_history(backend, stack, retention)?
     "applied -> $tip\n$out"

@@ -34,7 +34,7 @@ fn backend_blob_exists(backend: StateBackend, stack: str, hash: str) -> bool nee
 fn backend_remove_blob(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
     match backend {
         .File => file_remove_blob(stack, hash)?,
-        .Git => git_remove_blob(hash)?,
+        .Git => (), // Git retains reachable history.
     }
 }
 
@@ -68,7 +68,7 @@ fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, st
 
 fn backend_unlock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { EngineError } {
     match backend {
-        .File => file_unlock(token),
+        .File => file_unlock(stack, token)?,
         .Git => git_unlock(stack, token)?,
     }
 }
@@ -111,6 +111,7 @@ pub fn write_snapshot(backend: StateBackend, stack: str, resources: Vec<Resource
 }
 
 pub fn prune_history(backend: StateBackend, stack: str, retention: u64) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    if backend is .Git { return }
     if retention == 0 { fail EngineError { why: "retention must be positive" } }
     let cur = backend_read_head(backend, stack)?
     let depth: u64 = 0
@@ -136,38 +137,6 @@ pub fn read_snapshot(backend: StateBackend, stack: str, hash: str) -> str needs 
 
 pub fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
     backend_lock(backend, stack)?
-}
-
-pub fn unlock_quiet(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try {
-        backend_unlock(backend, stack, token)?
-    } catch {
-        EngineError { .. } => (),  // unlock failures should not mask apply errors
-    }
-}
-
-// Pull the latest state from the remote (git backend only). Failures are printed
-// to stderr but do not abort — the engine continues with local state.
-pub fn pull_state(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try {
-        backend_pull(backend, stack)?
-    } catch {
-        EngineError { why } => {
-            let _ = std.sys.Stdio.eprintln("fusion: state pull skipped — $why")
-        },
-    }
-}
-
-// Push state to the remote after a write (git backend only). Failures are printed
-// to stderr but do not abort.
-pub fn push_state(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try {
-        backend_push(backend, stack)?
-    } catch {
-        EngineError { why } => {
-            let _ = std.sys.Stdio.eprintln("fusion: state push skipped — $why")
-        },
-    }
 }
 
 pub fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { EngineError } {

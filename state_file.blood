@@ -75,20 +75,3 @@ pub fn file_make_dir(stack: str) needs { std.sys.Fs } fails { EngineError } {
     std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot create state dir for '$stack'" } }
 }
 
-// --- locking -------------------------------------------------------------------
-
-pub fn file_lock(stack: str) -> str needs { std.sys.Fs } fails { EngineError } {
-    let dir = states_dir(stack)
-    let path = "$dir/.lock"
-    if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check lock for '$stack'" } } {
-        fail EngineError { why: "another apply is in progress on stack '$stack'" }
-    }
-    std.sys.write_text(path, "locked") catch {
-        std.sys.IoError { .. } => fail EngineError { why: "cannot acquire lock for '$stack'" },
-    }
-    path
-}
-
-pub fn file_unlock(token: str) needs { std.sys.Fs } {
-    std.sys.Fs.remove(token) catch { std.sys.IoError { .. } => () }
-}

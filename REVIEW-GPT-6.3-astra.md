@@ -1,7 +1,7 @@
 # Fusion — IaC Engine Code Review
 
 > **Implementation tracker — `fix/fusion-reliability` · Ubuntu WSL · not merged**  
-> Phase 1 complete: 10 Blood tests and 10 offline integration tests passed. Phase 2 in progress; Phase 3 queued. No merge.  
+> Phases 1–2 complete: 10 Blood tests and 15 offline tests passed, including two local Git clients, failed publication and lock ownership. Phase 3 in progress.  
 > See §11 for the checklist. Findings and line numbers below describe the original review.
 
 **Overall assessment:** Fusion has a solid architectural foundation. The separation between the engine, configuration and provider binaries is a good design decision, and the content-addressed state model is worth keeping.
@@ -1430,13 +1430,13 @@ I would address these in separate, focused changes rather than attempting one la
 
 ## Phase 2 — State coordination
 
-- [ ] Refactor lock lifecycle.
-- [ ] Read authoritative state under lock.
-- [ ] Enforce Git lock ownership.
-- [ ] Handle Git synchronisation failures correctly.
-- [ ] Isolate temporary working files.
-- [ ] Define Git-specific retention behaviour.
-- [ ] Add concurrent deployment integration tests.
+- [x] Refactor lock lifecycle.
+- [x] Read authoritative state under lock.
+- [x] Enforce Git lock ownership.
+- [x] Handle Git synchronisation failures correctly.
+- [x] Isolate temporary working files.
+- [x] Define Git-specific retention behaviour.
+- [x] Add concurrent deployment integration tests.
 
 ## Phase 3 — Engine refactoring
 

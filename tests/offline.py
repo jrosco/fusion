@@ -133,4 +133,81 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
             self.assertEqual(pinned.read(), old)
             self.assertNotEqual(head.read_text(), old)
 
+    def git(self, *args, cwd=None):
+        return sp.check_output(['git', *args], cwd=cwd or self.root,
+                               env=self.env, text=True).strip()
+
+    def remote(self):
+        self.git('init','-q')
+        self.git('init','-q','--bare','origin.git')
+        self.git('remote','add','origin',self.root/'origin.git')
+        (self.root/'fusion.json').write_text('{"backend":"git","state_retention":1}')
+        self.other = self.root/'other'
+        self.git('init','-q',self.other)
+        self.git('remote','add','origin',self.root/'origin.git',cwd=self.other)
+        for f in ('fusion.json','desired','config'):
+            (self.other/f).symlink_to(self.root/f)
+
+    def hold(self):
+        p = sp.Popen([BIN,'apply','dev'],cwd=self.root,env=self.env,
+                     stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        import select
+        self.assertTrue(select.select([p.stdout],[],[],5)[0])
+        self.assertIn('mock:parent', p.stdout.readline())
+        return p
+
+    def test_file_contention(self):
+        p = self.hold()
+        self.assertIn('lock',self.apply(ok=False))
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(p.returncode,0)
+        self.apply()
+
+    def test_git_contention_and_refresh(self):
+        self.remote()
+        p = self.hold()
+        self.root = self.other
+        self.assertIn('lock',self.apply(ok=False))
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(p.returncode,0)
+        self.assertIn('mock:child',self.cli('show','dev'))
+        self.desired(P)
+        self.apply()
+        self.root = self.other.parent
+        self.assertIn('no changes', self.apply())
+        self.cli('rollback','dev','--auto-apply')
+        self.assertTrue((self.root/'live-child').exists())
+        self.assertEqual(self.git('ls-remote','origin','refs/fusion-locks/dev'),'')
+
+    def test_git_push_failure(self):
+        self.remote()
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        self.apply(ok=False)
+        self.assertEqual(self.calls(), ['apply parent'])
+        self.assertTrue(self.git('rev-parse','refs/fusion/dev'))
+        self.apply(ok=False)  # never overwrite unpublished local state
+        self.assertEqual(self.calls(), ['apply parent'])
+
+    def test_git_unavailable(self):
+        self.remote()
+        self.git('remote','remove','origin')
+        self.cli('show','dev',ok=False)
+        self.apply(ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_lock_owner(self):
+        self.remote()
+        p = self.hold()
+        ref = 'refs/fusion-locks/dev'
+        repo = self.root/'origin.git'
+        holder = self.git('rev-parse',ref,cwd=repo)
+        tree = self.git('rev-parse',holder+'^{tree}',cwd=repo)
+        other = self.git('-c','user.name=test','-c','user.email=test@test',
+                         'commit-tree',tree,'-m','other',cwd=repo)
+        self.git('update-ref',ref,other,cwd=repo)
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(self.git('rev-parse',ref,cwd=repo), other)
+        self.assertNotEqual(p.returncode,0)
+
 unittest.main()
