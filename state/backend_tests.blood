@@ -1,0 +1,24 @@
+namespace fusion
+
+test "repeated pruning keeps the configured history depth" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        let st = "test"
+        let be = StateBackend.File
+        let parent = ""
+        let i: u64 = 0
+        while i < 12 {
+            let r: Vec<Resource> = [Resource { id: "${i}", provider: "aws", config: "{}" }]
+            parent = write_snapshot(be, st, r, parent)?
+            i += 1
+        }
+        prune_history(be, st, 10)?
+        assert parent_chain(be, st, read_head(be, st)?)?.len() == 10
+
+        // add one more and re-prune — the dangling parent left by the first prune must
+        // not turn into an I/O error
+        let r: Vec<Resource> = [Resource { id: "extra", provider: "aws", config: "{}" }]
+        let _ = write_snapshot(be, st, r, read_head(be, st)?)?
+        prune_history(be, st, 10)?
+        assert parent_chain(be, st, read_head(be, st)?)?.len() == 10
+    }
+}

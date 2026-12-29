@@ -1,0 +1,20 @@
+namespace fusion
+
+test "automatic approval flags follow the command" {
+    let a: Vec<str> = ["apply", "./config", "--auto-apply"]
+    assert has_flag(a, "--auto-apply")
+    assert !has_flag(a, "--auto-import")
+    let d: Vec<str> = ["destroy", "--auto-apply"]
+    assert has_flag(d, "--auto-apply")
+}
+
+test "the second positional selects the config binary" {
+    let a: Vec<str> = ["apply"]
+    assert config_of(a) == "./config"
+    let b: Vec<str> = ["apply", "dev", "./my-config"]
+    assert config_of(b) == "./my-config"
+    let c: Vec<str> = ["apply", "dev", "--auto-apply", "./my-config"]
+    assert config_of(c) == "./my-config"
+    let e: Vec<str> = ["apply", "dev", "--auto-import", "--auto-apply"]
+    assert config_of(e) == "./config"
+}

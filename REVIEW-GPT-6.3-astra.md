@@ -8,6 +8,7 @@
 > - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
 > - **Phase 3:** Shared executable plan and reconciliation, typed failure categories, injectable Blood provider service and explicit dependency edges. **Migration:** use `depends_on` or `tools/aws-config` for legacy AWS manifests. See [README](README.md).
 > - **Style review:** [Blood style guide](https://github.com/anomalyco/blood/blob/9626f2a553db190f7fb5bee6fd7f8d636e3e43c6/docs/style.md) — explicit visibility, borrowed slices, `Error.Kind`, typed actions, paired JSON entries, plural test filename and lexicon linting. Preserved the `why` wire field. The CLI still uses manual UTF-8 argument parsing, not the guide’s raw-byte path model.
+> - **Layout:** One `fusion` package with `cli/`, `engine/`, `state/` and `provider/` directories and sibling `*_tests.blood` files. See [source layout](README.md#source-layout).
 > - **Verified:** Clean staged export on Ubuntu WSL, Blood 0.0.25: check and native build passed, zero lint findings, 12 Blood tests and 25 offline integration tests passed. Tests use disposable local Git remotes and mock providers, not AWS or hosted Git state.
 > - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Refresh checks existence, not property drift. Protocol v2 and advanced features (Phases 4–5) are deferred.
 

@@ -8,7 +8,7 @@ Fusion state is **content-addressed**: every apply writes a snapshot blob whose 
                    fusion apply dev
                         │
                ┌────────▼────────┐
-               │   state.blood    │  dispatch: read_head / write_snapshot / prune_history
+               │ backend.blood    │  dispatch: read_head / write_snapshot / prune_history
                │  StateBackend    │  enum { File, Git }
                └───┬──────────┬──┘
           ┌────────▼──┐  ┌────▼─────────┐

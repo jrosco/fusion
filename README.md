@@ -47,6 +47,25 @@ The adapter reads `./config` in the app directory, or the executable set in
 `FUSION_AWS_CONFIG`. It preserves explicit edges and adds legacy role references.
 Review the plan before applying. This does not change the provider protocol.
 
+## Source layout
+
+Fusion is one Blood package. Run build and test commands from the repository
+root. The directories group files in `namespace fusion`; they are not separate
+packages and need no additional manifests.
+
+| Location | Contents |
+| --- | --- |
+| Root | `package.blood`, `main.blood`, `model.blood` and `errors.blood` |
+| `cli/` | Arguments, configuration, output rendering and state inspection |
+| `engine/` | Dependency ordering, diffs, planning and execution |
+| `state/` | Backend dispatch, file and Git persistence, locking |
+| `provider/` | Provider client and plugin registry |
+| `tests/` | Offline integration suite |
+| `tools/` | Optional configuration adapters |
+
+Place Blood tests beside the code they exercise, e.g. `engine/graph_tests.blood`
+next to `engine/graph.blood`. Run `blood test --list` to check discovery.
+
 ## Offline verification (Ubuntu / WSL)
 
 ```sh
