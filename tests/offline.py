@@ -543,4 +543,42 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.apply()
         self.assertEqual(self.calls(), ['apply parent','apply child'])
 
+    def test_protection(self):
+        self.desired(dict(P,lifecycle={'prevent_destroy':True}))
+        self.apply()
+        self.desired()
+        self.assertIn('prevent_destroy',self.apply(ok=False))
+        self.cli('destroy','dev','--auto-apply',ok=False)
+        self.assertEqual(self.calls(),['apply parent'])
+        self.desired(P)
+        self.apply(ok=False)
+        self.cli('apply','dev','--auto-apply','--allow-unprotect')
+        self.assertEqual(self.calls(),['apply parent'])
+        self.cli('destroy','dev','--auto-apply')
+        self.assertEqual(self.calls()[-1],'destroy parent')
+
+    def test_protect_rollback_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(P,lifecycle={'prevent_destroy':True}))
+        self.apply()
+        self.cli('rollback','dev','--auto-apply',ok=False)
+        self.desired(dict(resource('other'),id='parent',lifecycle={'prevent_destroy':True}))
+        self.cli('apply','dev','--allow-replace','--auto-apply',ok=False)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_retain(self):
+        self.desired(dict(P,lifecycle={'retain_on_delete':True}))
+        self.apply()
+        self.desired()
+        self.assertIn('retain', self.apply())
+        self.assertTrue((self.root/'live-parent').exists())
+        self.assertEqual(self.snapshot()['stack'],[])
+
+    def test_bad_lifecycle(self):
+        for rules in [{'prevent_destroy':True,'retain_on_delete':True}, {'prevent_destory':True}]:
+            self.desired(dict(P,lifecycle=rules))
+            self.apply(ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
 unittest.main()

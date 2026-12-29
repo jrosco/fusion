@@ -6,6 +6,9 @@ priv fn order_resources(resources: [Resource]) -> Vec<Resource> fails { Error } 
         if r.id.is_empty() || r.provider.is_empty() || find_by_id(effective, r.id) is .Some {
             fail Error { kind: .Validation, message: "invalid or duplicate resource: ${r.id}" }
         }
+        if r.lifecycle.prevent_destroy && r.lifecycle.retain_on_delete {
+            fail Error { kind: .Validation, message: "${r.id}: choose prevent_destroy or retain_on_delete, not both" }
+        }
         effective.push(r.clone())
     }
     for r in effective {

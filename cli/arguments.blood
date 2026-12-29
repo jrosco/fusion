@@ -21,14 +21,18 @@ priv fn confirm(prompt: str) -> bool needs { std.sys.Stdio } {
 priv struct Options {
     args: Vec<str>,
     backend: Option<str>,
+    unprotect: bool,
 }
 
 priv fn parse_options(raw: [str]) -> Options fails { Error } {
+    let unprotect = false
     let args: Vec<str> = []
     let backend: Option<str> = .None
     let i: u64 = 0
     while i < raw.len() {
-        if raw[i] == "--state-backend" {
+        if raw[i] == "--allow-unprotect" && raw[0] == "apply" {
+            unprotect = true
+        } else if raw[i] == "--state-backend" {
             i += 1
             if backend is .Some || i >= raw.len() || (raw[i] != "file" && raw[i] != "git") {
                 fail Error { kind: .Validation, message: "expected one --state-backend file|git" }
@@ -47,7 +51,7 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
         }
         i += 1
     }
-    Options { args, backend }
+    Options { args, backend, unprotect }
 }
 
 priv fn has_flag(args: [str], name: str) -> bool {
@@ -95,6 +99,7 @@ priv fn usage() -> str {
     u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --allow-unprotect  explicitly clear stored lifecycle guards during apply\n")
     u.push("  --allow-replace    permit planned destroy-then-create replacements\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
     u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
@@ -112,6 +117,7 @@ priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs,
         let selected = options.backend ?? config.backend.clone()
         let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
         let approval = Approval {
+            unprotect: options.unprotect,
             auto_apply: has_flag(args, "--auto-apply"),
             allow_replace: has_flag(args, "--allow-replace"),
             auto_import: has_flag(args, "--auto-import"),

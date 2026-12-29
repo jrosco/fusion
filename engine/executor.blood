@@ -4,6 +4,7 @@ namespace fusion
 priv struct Approval {
     auto_apply: bool,
     allow_replace: bool,
+    unprotect: bool,
     auto_import: bool,
 }
 
@@ -74,6 +75,11 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
     for step in plan.steps {
+        if !approval.unprotect && find_by_id(current, step.resource.id) is .Some(old) {
+            if removes_guard(old, step.resource) {
+                fail Error { kind: .Cancelled, message: "clear protection in a separate apply with --allow-unprotect: ${old.id}" }
+            }
+        }
         if step.action is .ReplaceOld && !approval.allow_replace {
             fail Error { kind: .Cancelled, message: "replacement requires --allow-replace" }
         }
@@ -94,6 +100,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
                 out.push(provider_destroy(r)?)
                 .None
             },
+            .Retain => .None,
             .Refresh => .Some(r.clone()),
             .Apply { previous } => {
                 let response = provider_apply(r, previous)?

@@ -1,8 +1,8 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–3 merged (#2). Phase 4 merged (#3). Recursive redaction under review.**
+> **Implementation tracker — Phases 1–4 merged. Phase 5 core: 1/5 implemented on `feat/phase-5-core`, pending review.**
 >
-> Branch: `fix/recursive-redaction` · Base: `ce90001` · See §11 for scope. The original findings and line numbers below describe the pre-change engine.
+> Branch: `feat/phase-5-core` · Base: `70f9a72` · See §11 for scope. Original findings and line numbers are historical.
 >
 > - **Phase 1:** Incremental checkpoints, reverse removals, drift repair, validation, backend overrides and atomic file writes.
 > - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
@@ -1472,7 +1472,7 @@ I would address these in separate, focused changes rather than attempting one la
 
 - [ ] Saved execution plans.
 - [ ] JSON plan output.
-- [ ] Resource lifecycle rules.
+- [x] Resource lifecycle rules.
 - [ ] Bounded parallel execution.
 - [ ] Cross-stack references.
 
