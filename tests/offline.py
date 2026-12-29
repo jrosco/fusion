@@ -186,6 +186,8 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.apply(ok=False)
         self.assertEqual(self.calls(), ['apply parent'])
         self.assertTrue(self.git('rev-parse','refs/fusion/dev'))
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.git('update-ref','-d','refs/fusion-locks/dev',cwd=self.root/'origin.git')
         self.apply(ok=False)  # never overwrite unpublished local state
         self.assertEqual(self.calls(), ['apply parent'])
 
@@ -209,5 +211,73 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         p.communicate('y\n',timeout=10)
         self.assertEqual(self.git('rev-parse',ref,cwd=repo), other)
         self.assertNotEqual(p.returncode,0)
+
+    def test_opaque_config(self):
+        r = resource('note')
+        r['config'] = json.dumps({'Item':dict(name='note',version=1,label='role:not-a-dependency')})
+        self.desired(r)
+        self.apply()
+        self.assertEqual(self.calls(), ['apply note'])
+
+    def test_bad_response(self):
+        self.script('provider', '#!/bin/sh\nprintf "{}"\n')
+        self.assertIn('[provider]', self.apply(ok=False))
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_error_kinds(self):
+        self.desired(C)
+        self.assertIn('[validation]', self.apply(ok=False))
+        self.desired(P)
+        self.assertIn('[cancelled]', self.cli('apply','dev',ok=False))
+        self.assertIn('[provider]', self.apply(ok=False, FAIL='apply:parent'))
+
+    def test_duplicate_stack(self):
+        data = json.loads((self.root/'desired').read_text())
+        (self.root/'desired').write_text(json.dumps(data + data))
+        self.apply(ok=False)
+
+    def test_provider_migration(self):
+        self.apply()
+        self.desired(dict(P, provider='other'))
+        self.assertIn('migration', self.apply(ok=False))
+        self.assertEqual(self.calls(), ['apply parent','apply child'])
+
+    def test_legacy_adapter(self):
+        import shutil
+        shutil.copy(Path(__file__).resolve().parents[1]/'tools/aws-config', self.root/'adapter')
+        (self.root/'adapter').chmod(0o755)
+        r = resource('bucket')
+        r['config'] = json.dumps({'Item':dict(name='bucket',version=1,principal=['role:app'])})
+        self.desired(r,resource('role:app'))
+        self.cli('apply','dev','./adapter','--auto-apply')
+        self.assertEqual(self.calls(), ['apply role:app','apply bucket'])
+
+    def test_incomplete_exists(self):
+        self.script('provider', "#!/bin/sh\nprintf '{\"ok\":true}'\n")
+        self.apply(ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_empty_head(self):
+        self.apply()
+        (self.root/'.fusion-state/dev/HEAD').write_text('')
+        self.cli('show','dev',ok=False)
+
+    def test_rollback_deletion_order(self):
+        self.desired()
+        self.apply()
+        self.desired(P)
+        self.apply()
+        self.cli('destroy','dev','--auto-apply')
+        self.desired(P,C)
+        self.apply()
+        self.cli('rollback','dev','--auto-apply')
+        self.assertEqual(self.calls()[-2:], ['destroy child','destroy parent'])
+
+    def test_state_only_rollback_lock(self):
+        self.apply()
+        head = (self.root/'.fusion-state/dev/HEAD').read_text()
+        (self.root/'.fusion-state/dev/.lock').write_text('in-use')
+        self.cli('rollback','dev',head,'--auto-apply',ok=False)
+        self.assertEqual((self.root/'.fusion-state/dev/.lock').read_text(),'in-use')
 
 unittest.main()

@@ -1,0 +1,30 @@
+namespace fusion
+
+@derive(Show, Eq, Copy)
+enum FailureKind {
+    Validation,
+    Provider,
+    State,
+    Lock,
+    Sync,
+    Recovery,
+    Cancelled,
+}
+
+@derive(Show, Eq)
+struct EngineError {
+    kind: FailureKind = .State,
+    why: str,
+}
+
+fn category(kind: FailureKind) -> str {
+    match kind {
+        .Validation => "validation",
+        .Provider => "provider",
+        .State => "state",
+        .Lock => "lock",
+        .Recovery => "recovery",
+        .Sync => "sync",
+        .Cancelled => "cancelled",
+    }
+}

@@ -1,0 +1,187 @@
+namespace fusion
+
+fn read_line() -> str needs { std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    let got = try {
+        reader.next_line()?
+    } catch {
+        _ => { std.sys.Stdio.eprintln("cannot read confirmation"); return "" },
+    }
+    got ?? ""
+}
+
+// Ask a y/N question; EOF (non-interactive) or anything but "y"/"yes" answers no.
+fn confirm(prompt: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(prompt) catch { std.sys.IoError { .. } => return false }
+    let a = read_line()
+    a == "y" || a == "Y" || a == "yes" || a == "Yes"
+}
+
+struct Options {
+    args: Vec<str>,
+    backend: str,
+}
+
+fn parse_options(raw: Vec<str>) -> Options fails { EngineError } {
+    let args: Vec<str> = []
+    let backend = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == "--state-backend" {
+            i += 1
+            if !backend.is_empty() || i >= raw.len() || (raw[i] != "file" && raw[i] != "git") {
+                fail EngineError { kind: .Validation, why: "expected one --state-backend file|git" }
+            }
+            backend = raw[i].clone()
+        } else {
+            if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" {
+                fail EngineError { kind: .Validation, why: "unknown option ${raw[i]}" }
+            }
+            args.push(raw[i].clone())
+        }
+        i += 1
+    }
+    Options { args, backend }
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == name { return true }
+        i += 1
+    }
+    false
+}
+
+// --- stack selection -------------------------------------------------------------
+
+fn nth_positional(args: Vec<str>, n: u64) -> Option<str> {
+    let count: u64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] != "--auto-apply" && args[i] != "--auto-import" {
+            if count == n { return .Some(args[i].clone()) }
+            count += 1
+        }
+        i += 1
+    }
+    .None
+}
+
+fn stack_of(args: Vec<str>) -> Option<str> { nth_positional(args, 0) }
+
+// The config binary is the second positional arg (the first is the stack name);
+// flags (--auto-*) are skipped.
+fn config_of(args: Vec<str>) -> str {
+    nth_positional(args, 1) ?? "./config"
+}
+
+fn usage() -> str {
+    let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
+    u.push("usage:\n")
+    u.push("  fusion init <backend>                  configure state backend (file or git); writes fusion.json\n")
+    u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
+    u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
+    u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
+    u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
+    u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
+    u.push("  fusion plugin install N PATH           register a provider binary by name\n")
+    u.push("\nflags:\n")
+    u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
+    u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
+    u.push("                       file — flat JSON under .fusion-state/<stack>/\n")
+    u.push("                       git  — blob objects tracked via refs/fusion/<stack>\n")
+    u.push("\n<stack> is auto-picked when the config defines exactly one; otherwise it's required.\n")
+    u
+}
+
+fn dispatch() -> u8 needs { Provider, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    try {
+        let opts = parse_options(std.os.args())?
+        let args = opts.args.clone()
+        let cfg = read_engine_config()?
+        let selected = if opts.backend.is_empty() { cfg.backend.clone() } else { opts.backend.clone() }
+        let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
+        let approval = Approval {
+            auto_apply: has_flag(args, "--auto-apply"),
+            auto_import: has_flag(args, "--auto-import"),
+        }
+        if args.len() == 0 {
+            std.sys.Stdio.write_out(usage())?
+            1
+        } else if args[0] == "init" {
+            // fusion init [--state-backend <backend>] [<backend>]
+            // With no arguments, show current config.
+            let backend_name = if opts.backend.is_empty() { stack_of(args) ?? "" } else { opts.backend.clone() }
+            std.sys.Stdio.write_out(init_run(backend_name)?)?
+            0
+        } else if args[0] == "plan" || args[0] == "apply" {
+            let first = stack_of(args)
+            let config = match first {
+                .Some(p) if std.text.contains(p, "/") => p,
+                _ => config_of(args),
+            }
+            let stacks = load_stacks(config)?
+            let name = match first {
+                .Some(n) if !std.text.contains(n, "/") => select_stack(stacks, .Some(n))?,
+                _ => select_stack(stacks, .None)?,
+            }
+            let desired = find_resources(stacks, name)?
+            if args[0] == "plan" {
+                std.sys.Stdio.write_out(plan_run(backend, name, desired)?)?
+                return 0
+            }
+            std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired }, approval, cfg.state_retention)?)?
+            0
+        } else if args[0] == "destroy" {
+            let name = match stack_of(args) {
+                .Some(n) => n,
+                .None => fail EngineError { kind: .Validation, why: "pass a stack name, e.g. `fusion destroy dev`\n" },
+            }
+            std.sys.Stdio.write_out(reconcile(backend, name, .Destroy, approval, cfg.state_retention)?)?
+            0
+        } else if args[0] == "show" {
+            let name = match stack_of(args) {
+                .Some(n) => n,
+                .None => fail EngineError { kind: .Validation, why: "pass a stack name, e.g. `fusion show dev`\n" },
+            }
+            std.sys.Stdio.write_out(show_run(backend, name, args)?)?
+            0
+        } else if args[0] == "rollback" {
+            let name = match stack_of(args) {
+                .Some(n) => n,
+                .None => fail EngineError { kind: .Validation, why: "pass a stack name, e.g. `fusion rollback dev`\n" },
+            }
+            std.sys.Stdio.write_out(reconcile(backend, name, .Rollback { hash: nth_positional(args, 1) }, approval, cfg.state_retention)?)?
+            0
+        } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
+            std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
+            0
+        } else {
+            std.sys.Stdio.write_out(usage())?
+            1
+        }
+    } catch {
+        EngineError { kind, why } => {
+            std.sys.Stdio.eprintln("fusion [${category(kind)}]: $why")
+            4
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("fusion: config or state is malformed JSON")
+            2
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("fusion: invalid UTF-8")
+            3
+        }
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("fusion: config binary exited non-zero:\n${output.stderr}")
+            5
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("fusion: I/O error")
+            6
+        }
+    }
+}

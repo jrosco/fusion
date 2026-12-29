@@ -1,0 +1,53 @@
+namespace fusion
+
+struct Operation {
+    resource: Resource,
+    delete: bool,
+    previous: Option<str>,
+}
+
+struct ExecutionPlan {
+    steps: Vec<Operation>,
+    preview: str,
+    importing: bool,
+}
+
+// Only observed resources can supply a previous config for a differential update.
+fn prepare(desired: Vec<Resource>, current: Vec<Resource>) -> ExecutionPlan needs { Provider } fails { EngineError } {
+    let steps: Vec<Operation> = []
+    let preview = ""
+    let importing = false
+    for r in desired {
+        let prev: Option<str> = .None
+        let needed = true
+        match find_by_id(current, r.id) {
+            .None => {
+                if provider_exists(r)? {
+                    importing = true
+                    preview.push("! import ")
+                } else { preview.push("+ ") }
+                preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
+            },
+            .Some(old) => {
+                if old.provider != r.provider { fail EngineError { kind: .Validation, why: "provider change for ${r.id} requires explicit migration" } }
+                if !provider_exists(old)? {
+                    preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
+                } else if old != r {
+                    prev = .Some(old.config.clone())
+                    preview.push("~ ${r.provider}:${r.id}\n${diff_config(old.config, r.config)}")
+                } else { needed = false }
+            },
+        }
+        if needed { steps.push(Operation { resource: r.clone(), delete: false, previous: prev }) }
+    }
+    let reverse = current.clone()
+    reverse.reverse()
+    for r in reverse {
+        if find_by_id(desired, r.id) is .None {
+            preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
+            steps.push(Operation { resource: r.clone(), delete: true, previous: .None })
+        }
+    }
+    if steps.len() == 0 { preview.push("no changes — state matches config\n") }
+    ExecutionPlan { steps, preview, importing }
+}

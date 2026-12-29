@@ -3,6 +3,7 @@ namespace fusion
 // StateBackend — where state snapshots are stored. The dispatch functions below
 // call through to the selected backend's primitives. Add new backends by adding a
 // variant to this enum and implementing the matching functions.
+@derive(Copy)
 pub enum StateBackend {
     File,
     Git,
@@ -31,7 +32,7 @@ fn backend_blob_exists(backend: StateBackend, stack: str, hash: str) -> bool nee
     }
 }
 
-fn backend_remove_blob(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn backend_remove_blob(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs } fails { EngineError } {
     match backend {
         .File => file_remove_blob(stack, hash)?,
         .Git => (), // Git retains reachable history.
@@ -52,35 +53,35 @@ fn backend_write_head(backend: StateBackend, stack: str, hash: str) needs { std.
     }
 }
 
-fn backend_make_dir(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+fn backend_make_dir(backend: StateBackend, stack: str) needs { std.sys.Fs } fails { EngineError } {
     match backend {
         .File => file_make_dir(stack)?,
         .Git => (),  // Git backend doesn't need a directory
     }
 }
 
-fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
     match backend {
         .File => file_lock(stack)?,
         .Git => git_lock(stack)?,
     }
 }
 
-fn backend_unlock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { EngineError } {
+fn backend_unlock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
     match backend {
         .File => file_unlock(stack, token)?,
         .Git => git_unlock(stack, token)?,
     }
 }
 
-pub fn backend_pull(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+pub fn backend_pull(backend: StateBackend, stack: str) needs { std.sys.Process } fails { EngineError } {
     match backend {
         .File => (),  // no-op
         .Git => git_pull(stack)?,
     }
 }
 
-pub fn backend_push(backend: StateBackend, stack: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+pub fn backend_push(backend: StateBackend, stack: str) needs { std.sys.Process } fails { EngineError } {
     match backend {
         .File => (),  // no-op
         .Git => git_push(stack)?,
@@ -106,7 +107,7 @@ pub fn write_snapshot(backend: StateBackend, stack: str, resources: Vec<Resource
     let snap = Snapshot { schema: 1, parent: parent.clone(), stack: resources.clone() }
     let content = std.json.encode(snap)
     let hash = backend_write_blob(backend, stack, content)?
-    backend_write_head(backend, stack, hash.clone())?
+    backend_write_head(backend, stack, hash)?
     hash
 }
 
@@ -135,7 +136,7 @@ pub fn read_snapshot(backend: StateBackend, stack: str, hash: str) -> str needs 
     backend_read_blob(backend, stack, hash)?
 }
 
-pub fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+pub fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, EngineError } {
     backend_lock(backend, stack)?
 }
 

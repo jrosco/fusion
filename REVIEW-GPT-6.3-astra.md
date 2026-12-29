@@ -1,8 +1,14 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — `fix/fusion-reliability` · Ubuntu WSL · not merged**  
-> Phases 1–2 complete: 10 Blood tests and 15 offline tests passed, including two local Git clients, failed publication and lock ownership. Phase 3 in progress.  
-> See §11 for the checklist. Findings and line numbers below describe the original review.
+> **Implementation tracker — Phases 1–3 implemented, awaiting review. Not merged.**
+>
+> Branch: `fix/fusion-reliability` · Base: `45af34a` · See §11 for scope. The original findings and line numbers below describe the pre-change engine.
+>
+> - **Phase 1:** Incremental checkpoints, reverse removals, drift repair, validation, backend overrides and atomic file writes.
+> - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
+> - **Phase 3:** Shared executable plan and reconciliation, typed failure categories, injectable Blood provider service and explicit dependency edges. **Migration:** use `depends_on` or `tools/aws-config` for legacy AWS manifests. See [README](README.md).
+> - **Verified:** Clean staged export on Ubuntu WSL, Blood 0.0.25: check and native build passed, zero lint findings, 10 Blood tests and 25 offline integration tests passed. Tests use disposable local Git remotes and mock providers, not AWS or hosted Git state.
+> - **Limits:** A crash between cloud success and checkpoint persistence can still require manual recovery. Refresh checks existence, not property drift. Protocol v2 and advanced features (Phases 4–5) are deferred.
 
 **Overall assessment:** Fusion has a solid architectural foundation. The separation between the engine, configuration and provider binaries is a good design decision, and the content-addressed state model is worth keeping.
 
@@ -1440,12 +1446,12 @@ I would address these in separate, focused changes rather than attempting one la
 
 ## Phase 3 — Engine refactoring
 
-- [ ] Split `main.blood` into focused files.
-- [ ] Introduce an executable plan.
-- [ ] Unify apply, destroy and rollback.
-- [ ] Introduce structured error types.
-- [ ] Move provider-specific dependency inference outside the engine.
-- [ ] Introduce testable provider abstractions.
+- [x] Split `main.blood` into focused files.
+- [x] Introduce an executable plan.
+- [x] Unify apply, destroy and rollback.
+- [x] Introduce structured error types.
+- [x] Move provider-specific dependency inference outside the engine.
+- [x] Introduce testable provider abstractions.
 
 ## Phase 4 — Provider protocol v2
 

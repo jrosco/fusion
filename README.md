@@ -2,14 +2,13 @@
 
 A shareable, schema-agnostic infrastructure-as-code engine.
 
-Resources are opaque `{id, provider, config}` records, diffs are by `id`, and all cloud
+Resources are opaque `{id, provider, config, depends_on}` records, diffs are by `id`, and all cloud
 work is delegated to installed **provider plugins** — standalone binaries spoken to over a
 JSON protocol over stdio. The engine has no idea what a "bucket" is.
 
-State is **content-addressed**: every apply writes an immutable, hash-addressed snapshot,
-and a single `HEAD` pointer marks the current one. Rollback is moving the pointer; audit is
-walking the parent chain. State lives in `.fusion-state/` inside your app directory (co-located
-with your config).
+Apply, destroy and rollback share one planner and executor. Each successful
+provider operation is checkpointed. Read [state and recovery](STATE.md) before
+using Git state or recovering an interrupted deployment.
 
 > **Building a config or a plugin?** Start with the **[Protocol & Contract](PROTOCOL.md)** —
 > the one spec that defines the resource model, the wire format, the plugin protocol, and the
@@ -24,12 +23,40 @@ fusion plugin install aws ./aws-provider
 ## Usage
 
 ```console
-fusion plan   [config-bin]   # render config, diff vs state, check drift
-fusion apply  [config-bin]   # reconcile the cloud to config, checkpoint state
-fusion destroy               # tear down every applied resource
-fusion show                  # current state + rollback history
-fusion rollback              # move the state pointer back one commit
+fusion plan dev ./config
+fusion apply dev ./config
+fusion destroy dev
+fusion show dev [snapshot-id]
+fusion rollback dev [snapshot-id]
 ```
+
+### Migration: explicit dependencies
+
+The engine no longer scans provider data for `role:` strings. Before applying
+an existing AWS stack, encode dependencies in the config, e.g.
+`model.stamp_depends(bucket, ["role:app"])`. Otherwise resource order may change.
+Existing snapshot dependencies remain readable. For older configs, use the
+optional Python 3 adapter instead of handing `./config` directly to Fusion:
+
+```sh
+fusion plan dev /absolute/path/to/fusion/tools/aws-config
+fusion apply dev /absolute/path/to/fusion/tools/aws-config
+```
+
+The adapter reads `./config` in the app directory, or the executable set in
+`FUSION_AWS_CONFIG`. It preserves explicit edges and adds legacy role references.
+Review the plan before applying. This does not change the provider protocol.
+
+## Offline verification (Ubuntu / WSL)
+
+```sh
+blood check && blood lint && blood test
+python3 tests/offline.py
+```
+
+The integration suite builds its own binary and uses disposable HOME directories,
+mock infrastructure and local Git remotes. No provider installation or AWS access
+is required. See [the review tracker](REVIEW-GPT-6.3-astra.md) for scope.
 
 ## Building
 

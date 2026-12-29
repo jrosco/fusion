@@ -79,7 +79,9 @@ what a "bucket" is.
 { "id": "bucket:my-bucket", "provider": "aws/s3", "config": "{ … }" }
 ```
 
-- `id`, `provider`: plain strings.
+- `id`, `provider`: non-empty strings. IDs must be unique within a stack.
+- `depends_on`: optional list of resource IDs, default `[]`. Emit explicit edges;
+  config strings have no dependency semantics in the engine.
 - `config`: a **JSON string** whose value is `std.json.encode(Resource)` — i.e. a
   JSON-encoded resource body. It is *double-encoded* on purpose so the engine can carry
   it as an opaque string.
@@ -99,7 +101,7 @@ what a "bucket" is.
 ## 4. Config contract
 
 A config is a Blood program in your app repo. Its entire job is to print a JSON array of
-`Stamped` records to stdout; the engine reads that stdout.
+`{name, resources: [Stamped, ...]}` stack records to stdout; the engine reads that stdout.
 
 ```blood
 namespace config
@@ -116,7 +118,7 @@ fn stack() -> Vec<model.Stamped> {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    model.run(stack())               // prints `std.json.encode(stack)` to stdout
+    model.run([model.stack("dev", stack())])
 }
 ```
 
@@ -129,11 +131,11 @@ fusion plan ./fusion-config
 
 **Rules:**
 
-1. The compiled binary prints a JSON array of `Stamped` and exits `0`. Nothing else on
+1. The compiled binary prints a JSON array of named stacks and exits `0`. Nothing else on
    stdout (logs go to stderr).
 2. Config is the **source of truth**. The engine never mutates it; it only reverses the
    cloud to match it. State is a *record of what it did*, not a second source of truth.
-3. Use `model.run(stack())` for `main` — it handles encode/write/exit-code.
+3. Use `model.run([model.stack("dev", stack())])` for `main` — it handles encode/write/exit-code.
 
 ---
 
@@ -143,7 +145,7 @@ A plugin is a standalone executable that speaks a three-op protocol. **One binar
 resource kind** — `provider` is `<vendor>/<resource>` (e.g. `aws/s3`, `aws/iam`), and each
 resolution maps to its own binary, so an app that only uses S3 never loads the IAM binary.
 It receives the op
-and the resource's `config` **as two argv arguments** (not stdin) and answers with **one
+and the resource's `config` **as argv arguments** (not stdin) and answers with **one
 JSON line on stdout**.
 
 ```
@@ -190,11 +192,11 @@ up `provider` → binary path there and spawns it per op.
 ## 6. Engine commands
 
 ```
-fusion plan [config-bin]                         # render plan + field diffs + drift
-fusion apply [config-bin] [--auto-apply] [--auto-import]
-fusion destroy [--auto-apply]
-fusion show                                      # current state + rollback history
-fusion rollback                                  # rewind the state pointer one commit
+fusion plan [stack] [config-bin]                         # render plan + field diffs + drift
+fusion apply [stack] [config-bin] [--auto-apply] [--auto-import]
+fusion destroy <stack> [--auto-apply]
+fusion show <stack> [hash]                       # current state + rollback history
+fusion rollback <stack> [hash]                   # reconcile to an earlier snapshot
 fusion plugin install <name> <binary-path>       # register a provider
 ```
 
@@ -202,7 +204,7 @@ fusion plugin install <name> <binary-path>       # register a provider
 - `apply` and `destroy` **prompt for confirmation before mutating**, print a
   `[y/N]` prompt and read one line; anything but `y`/`yes` aborts, and **non-interactive
   runs (piped/EOF stdin) answer `no`** — so unattended use *requires* a flag.
-- `--auto-apply` skips the apply and destroy confirmation.
+- `--auto-apply` skips the apply, destroy or rollback confirmation.
 - `--auto-import` skips the import confirmation (§7).
 
 ---
@@ -221,23 +223,9 @@ already exists.
 
 ## 8. State & provider discovery
 
-**State** lives beside the config, in `.fusion-state/` (per-app, co-located, portable —
-not a global home). It is an append-only chain of **content-addressed snapshots**:
-
-```
-.fusion-state/
-  HEAD                          # the sha256 of the current snapshot
-  8f2a…c09.json                 # snapshot: {"schema":1,"parent":"<hash>","stack":[…]}
-```
-
-- `apply`/`destroy` write a new snapshot, set `HEAD` to it, and **prune history to
-  `state_retention`** checkpoints (default 10). `fusion show` lists the kept chain;
-  `fusion rollback` rewinds `HEAD` by one (bounded by what's retained).
-- Retention is overridable per-app in `fusion.json` beside `config.blood`:
-
-```json
-{ "state_retention": 10 }
-```
+**State** is checkpointed after each successful provider mutation. File state
+lives under `.fusion-state/<stack>/`. Git state uses `refs/fusion/<stack>`.
+See [STATE.md](STATE.md) for locking, publication, retention and recovery.
 
 **Provider discovery** is global (`~/.fusion/plugins/manifest.json`), mapping provider
 name → binary path:
@@ -252,7 +240,7 @@ name → binary path:
 ## 9. The strict standard (bullet summary for an AI agent)
 
 1. **Declare** resources as typed values (`model.Resource.<Kind> { … }`); `@derive(std.Json)`.
-2. **Emit** a JSON array of `{id, provider, config}` where `config` is `std.json.encode(Resource)`.
+2. **Emit** named stacks containing `{id, provider, config, depends_on}` where `config` is `std.json.encode(Resource)`.
 3. **Implement** one plugin binary per resource kind (`provider` = `<vendor>/<resource>`, e.g.
    `aws/s3`), answering `exists` / `apply` / `destroy` on `<op> <config-json>`, one JSON
    line back: `{ok, exists, output, why}`.

@@ -1,20 +1,10 @@
 namespace fusion
 
-// File backend — state stored as JSON files under .fusion-state/<stack>/. This is
-// the current (default) backend, kept backwards-compatible with existing state dirs.
-// Snapshot blobs are stored per-stack as <hash>.json alongside the HEAD file.
-
-fn states_dir(stack: str) -> str needs { std.sys.Fs } {
-    let dir = ".fusion-state/$stack"
-    // create_dir_all can silently fail on some filesystems (9p/WSL); try it,
-    // then fall back to creating each component individually.
-    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => {} }
-    if !try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => return dir } {
-        std.sys.Fs.create_dir(".fusion-state") catch { std.sys.IoError { .. } => {} }
-        std.sys.Fs.create_dir(dir) catch { std.sys.IoError { .. } => {} }
-    }
-    dir
+fn sha256_hex(data: [u8]) -> str {
+    std.text.to_hex(std.crypto.sha256(data).to_vec())
 }
+
+fn states_dir(stack: str) -> str { ".fusion-state/$stack" }
 
 // --- blob primitives (per-stack) -----------------------------------------------
 
@@ -57,10 +47,12 @@ pub fn file_read_head(stack: str) -> str needs { std.sys.Fs } fails { EngineErro
     let path = "$dir/HEAD"
     let ex = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot check HEAD for '$stack'" } }
     if !ex { return "" }
-    std.sys.Fs.read_text(path) catch {
+    let tip = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => fail EngineError { why: "cannot read HEAD for '$stack'" },
         std.Malformed { .. } => fail EngineError { why: "HEAD for '$stack' is not valid UTF-8" },
     }
+    if tip.is_empty() { fail EngineError { why: "empty HEAD for $stack" } }
+    tip
 }
 
 pub fn file_write_head(stack: str, hash: str) needs { std.sys.Fs } fails { EngineError } {
@@ -74,4 +66,3 @@ pub fn file_make_dir(stack: str) needs { std.sys.Fs } fails { EngineError } {
     let dir = states_dir(stack)
     std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail EngineError { why: "cannot create state dir for '$stack'" } }
 }
-

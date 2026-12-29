@@ -108,7 +108,8 @@ retry with the **explicit target ID** from the original preview. A process
 interruption between provider success and state persistence can still require
 manual reconciliation. An existence check does not inspect changed attributes.
 
-A rejected Git publication stops execution and leaves the local ref intact.
+A rejected Git publication stops execution, retains the recovery lock and leaves
+the local ref intact. Only clear the lock after resolving publication.
 Stop other writers, preserve the local ref and compare local and remote history
 and real infrastructure before publishing any recovery. Divergent and
 unpublished local state blocks automatic replacement. Other clones cannot see

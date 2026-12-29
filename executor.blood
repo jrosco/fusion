@@ -1,75 +1,32 @@
 namespace fusion
 
+@derive(Copy)
+struct Approval {
+    auto_apply: bool,
+    auto_import: bool,
+}
+
 enum Goal {
     Apply { resources: Vec<Resource> },
     Destroy,
     Rollback { hash: Option<str> },
 }
 
-struct Operation {
-    resource: Resource,
-    delete: bool,
-    previous: Option<str>,
-}
-
-struct ExecutionPlan {
-    steps: Vec<Operation>,
-    preview: str,
-    importing: bool,
-}
-
-// Only observed resources can supply a previous config for a differential update.
-fn prepare(desired: Vec<Resource>, current: Vec<Resource>) -> ExecutionPlan needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { EngineError } {
-    let steps: Vec<Operation> = []
-    let preview = ""
-    let importing = false
-    for r in desired {
-        let prev: Option<str> = .None
-        let needed = true
-        match find_by_id(current, r.id) {
-            .None => {
-                if provider_exists(r)? {
-                    importing = true
-                    preview.push("! import ")
-                } else { preview.push("+ ") }
-                preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
-            },
-            .Some(old) => {
-                if old.provider != r.provider { fail EngineError { why: "provider change for ${r.id} requires explicit migration" } }
-                if !provider_exists(old)? {
-                    preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
-                } else if old != r {
-                    prev = .Some(old.config.clone())
-                    preview.push("~ ${r.provider}:${r.id}\n${diff_config(old.config, r.config)}")
-                } else { needed = false }
-            },
-        }
-        if needed { steps.push(Operation { resource: r.clone(), delete: false, previous: prev }) }
-    }
-    let reverse = current.clone()
-    reverse.reverse()
-    for r in reverse {
-        if find_by_id(desired, r.id) is .None {
-            preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
-            steps.push(Operation { resource: r.clone(), delete: true, previous: .None })
-        }
-    }
-    if steps.len() == 0 { preview.push("no changes — state matches config\n") }
-    ExecutionPlan { steps, preview, importing }
-}
-
-fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { EngineError } {
+fn plan_run(backend: StateBackend, stack_name: str, desired: Vec<Resource>) -> str needs { Provider, std.sys.Fs, std.sys.Process } fails { EngineError } {
     backend_pull(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
     let plan = prepare(order_resources(desired)?, current)?
     plan.preview.clone()
 }
 
-fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, auto_import: bool, retention: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Provider, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
     let lock = lock_path(backend, stack)?
-    let result = reconcile_locked(backend, stack, goal, auto_apply, auto_import, retention, lock) catch {
+    let result = reconcile_locked(backend, stack, goal, approval, retention, lock) catch {
+        EngineError { kind: .Recovery, why } => {
+            fail EngineError { kind: .Recovery, why: "$why; lock retained for recovery (see STATE.md)" }
+        },
         err => {
-            backend_unlock(backend, stack, lock) catch { EngineError { why } => std.sys.Stdio.eprintln("unlock failed: $why") }
+            backend_unlock(backend, stack, lock) catch { EngineError { why, .. } => std.sys.Stdio.eprintln("unlock failed: $why") }
             fail err
         },
     }
@@ -77,7 +34,7 @@ fn reconcile(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, au
     result
 }
 
-fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, auto_apply: bool, auto_import: bool, retention: u64, lock: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
+fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Provider, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, EngineError } {
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
@@ -103,10 +60,10 @@ fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, auto_apply: b
     if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
-    if plan.importing && !auto_import && !confirm("import existing resources? [y/N] ") {
-        fail EngineError { why: "import cancelled" }
+    if plan.importing && !approval.auto_import && !confirm("import existing resources? [y/N] ") {
+        fail EngineError { kind: .Cancelled, why: "import cancelled" }
     }
-    if !auto_apply && !confirm("execute this plan? [y/N] ") { fail EngineError { why: "cancelled" } }
+    if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail EngineError { kind: .Cancelled, why: "cancelled" } }
     let out = ""
     let working = current.clone()
     let last = ""
@@ -124,18 +81,28 @@ fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, auto_apply: b
         // Intermediate snapshots share the pre-run parent: rollback stays per deployment.
         if done < plan.steps.len() {
             let partial = write_snapshot(backend, stack, working, base)?
-            backend_push(backend, stack)?
+            publish(backend, stack, lock)?
             if !last.is_empty() && last != partial { backend_remove_blob(backend, stack, last)? }
             last = partial
         }
     }
-    verify_lock(backend, stack, lock)?
+    if done == 0 { verify_lock(backend, stack, lock)? }
     let tip = if target.is_empty() { write_snapshot(backend, stack, desired, base)? } else {
         backend_write_head(backend, stack, target)?
         target.clone()
     }
-    backend_push(backend, stack)?
+    publish(backend, stack, lock)?
     if !last.is_empty() && last != tip { backend_remove_blob(backend, stack, last)? }
     prune_history(backend, stack, retention)?
     "applied -> $tip\n$out"
+}
+
+// Preserve the local checkpoint and block other writers if publication fails.
+fn publish(backend: StateBackend, stack: str, lock: str) needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    try {
+        verify_lock(backend, stack, lock)?
+        backend_push(backend, stack)?
+    } catch {
+        EngineError { why, .. } => fail EngineError { kind: .Recovery, why },
+    }
 }

@@ -1,0 +1,85 @@
+namespace fusion
+
+// --- state retention ------------------------------------------------------------
+
+// Per-app engine config, read from `fusion.json` beside config.blood. Retention is how
+// many checkpoint snapshots to keep before pruning the oldest.
+@derive(std.Json)
+struct EngineConfig {
+    state_retention: u64 = 10,
+    backend: str = "file",
+}
+
+fn read_engine_config() -> EngineConfig needs { std.sys.Fs } fails { EngineError } {
+    let path = "fusion.json"
+    let present = std.sys.Fs.exists(path) catch { _ => fail EngineError { kind: .Validation, why: "cannot check fusion.json" } }
+    if !present { return EngineConfig {} }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail EngineError { kind: .Validation, why: "cannot read fusion.json" } }
+    let cfg: EngineConfig = std.json.decode(text) catch { _ => fail EngineError { kind: .Validation, why: "invalid fusion.json" } }
+    if cfg.backend != "file" && cfg.backend != "git" { fail EngineError { kind: .Validation, why: "invalid backend in fusion.json" } }
+    if cfg.state_retention == 0 { fail EngineError { kind: .Validation, why: "state_retention must be positive" } }
+    cfg
+}
+
+// --- config loading (released artifact) ------------------------------------------
+
+fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, EngineError } {
+    let out = std.sys.Process.run(std.sys.command(config_bin))?
+    let stacks: Vec<Stack> = std.json.decode(out.stdout)?
+    let seen: Vec<str> = []
+    for s in stacks {
+        if s.name.is_empty() { fail EngineError { kind: .Validation, why: "empty stack name" } }
+        for name in seen {
+            if s.name == name { fail EngineError { kind: .Validation, why: "duplicate stack: $name" } }
+        }
+        seen.push(s.name.clone())
+    }
+    stacks
+}
+
+fn stack_names(stacks: Vec<Stack>) -> str {
+    let out = ""
+    let i: u64 = 0
+    for s in stacks {
+        if i > 0 { out.push(", ") }
+        out.push(s.name)
+        i += 1
+    }
+    out
+}
+
+fn select_stack(stacks: Vec<Stack>, want: Option<str>) -> str fails { EngineError } {
+    match want {
+        .Some(name) => {
+            for s in stacks { if s.name == name { return name.clone() } }
+            fail EngineError { kind: .Validation, why: "no stack named '$name' — available: ${stack_names(stacks)}\n" }
+        }
+        .None => {
+            if stacks.len() == 1 { stacks[0].name.clone() }
+            else if stacks.len() == 0 { fail EngineError { kind: .Validation, why: "config defines no stacks\n" } }
+            else { fail EngineError { kind: .Validation, why: "multiple stacks defined — pass a name: ${stack_names(stacks)}\n" } }
+        }
+    }
+}
+
+fn find_resources(stacks: Vec<Stack>, name: str) -> Vec<Resource> fails { EngineError } {
+    for s in stacks {
+        if s.name == name { return s.resources.clone() }
+    }
+    fail EngineError { kind: .Validation, why: "no stack named '$name'\n" }
+}
+
+fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, EngineError } {
+    // No argument: print the current config (or the default).
+    if backend_name.is_empty() {
+        let cur = read_engine_config()?
+        return "current config: backend=${cur.backend}, retention=${cur.state_retention}\n"
+    }
+    if backend_name != "file" && backend_name != "git" {
+        fail EngineError { kind: .Validation, why: "backend must be 'file' or 'git', not '$backend_name'\n" }
+    }
+    let cur = read_engine_config()?
+    let cfg = EngineConfig { state_retention: cur.state_retention, backend: backend_name.clone() }
+    std.sys.write_text("fusion.json", std.json.encode(cfg))?
+    "engine configured: backend=$backend_name, retention=${cfg.state_retention}\n"
+}

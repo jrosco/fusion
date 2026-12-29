@@ -1,0 +1,45 @@
+namespace fusion
+
+fn show_state(backend: StateBackend, stack_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let hash = read_head(backend, stack_name)?
+    if hash.is_empty() {
+        return "no state yet — run `fusion apply` first\n"
+    }
+    let state_res = read_state(backend, stack_name)?
+    let chain = parent_chain(backend, stack_name, hash)?
+    let content = read_snapshot(backend, stack_name, hash)?
+    let snap = decode_snapshot(content)?
+    let out = "current: $hash\nparent:  ${snap.parent}\n"
+    out.push("history (tip → root): ${std.text.join(chain, " <- ")}\n")
+    out.push("resources (${state_res.len()}):\n")
+    for r in state_res {
+        out.push("  ${r.provider}:${r.id}\n")
+    }
+    out
+}
+
+fn show_diff(backend: StateBackend, stack_name: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let head = read_head(backend, stack_name)?
+    if head.is_empty() {
+        return "no state yet — run `fusion apply` first\n"
+    }
+    let from_content = read_snapshot(backend, stack_name, hash)?
+    let from = decode_snapshot(from_content)?
+    let to_content = read_snapshot(backend, stack_name, head)?
+    let to = decode_snapshot(to_content)?
+    let p = compute_plan(to.stack, from.stack)
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 {
+        return "diff $hash -> $head: no changes\n"
+    }
+    let out = "diff $hash -> $head\n"
+    out.push(render_plan(p))
+    out
+}
+
+fn show_run(backend: StateBackend, stack_name: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    backend_pull(backend, stack_name)?
+    match nth_positional(args, 1) {
+        .Some(h) => show_diff(backend, stack_name, h)?,
+        .None => show_state(backend, stack_name)?,
+    }
+}
