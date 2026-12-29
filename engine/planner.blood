@@ -20,6 +20,7 @@ priv struct ExecutionPlan {
     steps: Vec<Operation>,
     preview: str,
     importing: bool,
+    observations: Vec<str> = [],
 }
 
 priv fn removes_guard(old: Resource, desired: Resource) -> bool {
@@ -29,6 +30,7 @@ priv fn removes_guard(old: Resource, desired: Resource) -> bool {
 
 // Only observed resources can supply a previous config for a differential update.
 priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs { Client } fails { Error } {
+    let observations: Vec<str> = []
     let steps: Vec<Operation> = []
     let preview = ""
     let importing = false
@@ -46,6 +48,7 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         if info.protocol < r.protocol { fail Error { kind: .Provider, message: "cannot downgrade ${r.id}" } }
         if info.protocol == 2 {
             let change = plan_observed(r, tracked)?
+            for digest in change.observations { observations.push(digest.clone()) }
             for step in change.steps {
                 if step.action is .ReplaceOld {
                     if lookup.lifecycle != (Lifecycle {}) || r.lifecycle != (Lifecycle {}) {
@@ -112,5 +115,5 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         }
     }
     if steps.len() == 0 { preview.push("no changes — state matches config\n") }
-    ExecutionPlan { steps, preview, importing }
+    ExecutionPlan { steps, preview, importing, observations }
 }

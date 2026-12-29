@@ -41,5 +41,5 @@ priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> Executi
     } else {
         fail Error { kind: .Provider, message: "invalid plan action '$action' for $label (exists=$exists)" }
     }
-    ExecutionPlan { steps, preview, importing }
+    ExecutionPlan { steps, preview, importing, observations: [sha256_hex(std.json.encode(observed))] }
 }

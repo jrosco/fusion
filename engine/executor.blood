@@ -9,23 +9,29 @@ priv struct Approval {
 }
 
 priv enum Goal {
-    Apply { resources: Vec<Resource> },
+    Apply { resources: Vec<Resource>, saved: Option<SavedPlan>, path: str },
     Destroy,
     Import { provider: str, id: str },
     Refresh,
     Rollback { hash: Option<str> },
 }
 
-priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], options: Options) -> str needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], options: Options, path: str) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
+    let base = read_head(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
     let resolved = resolve_resources(backend, stack_name, desired)?
     let plan = prepare(resolved, current)?
+    if options.plan_file is .Some(file) {
+        let context = PlanContext { backend, stack: stack_name.clone(), base, path: path.clone() }
+        let saved = bind_plan(context, plan, resolved, current, std.sys.Clock.wall().ns)?
+        save_plan(file, saved)?
+    }
     if options.json { return std.json.encode(report(stack_name, plan, resolved, current)) }
     plan.preview.clone()
 }
 
-priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Client, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
+priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     let lock = lock_path(backend, stack)?
     let result = reconcile_locked(backend, stack, goal, approval, retention, lock) catch {
         Error { kind: .Recovery, message } => {
@@ -40,7 +46,7 @@ priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Appro
     result
 }
 
-priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Client, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
+priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
     let current = order_resources(read_state(backend, stack)?)?
@@ -55,7 +61,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     }
     let target = ""
     let desired: Vec<Resource> = match goal {
-        .Apply { resources } => resolve_resources(backend, stack, resources)?,
+        .Apply { resources, .. } => resolve_resources(backend, stack, resources)?,
         .Destroy => [],
         .Refresh | .Import => fail Error { message: "unexpected observation goal" },
         .Rollback { hash } => {
@@ -73,6 +79,10 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         },
     }
     let plan = prepare(desired, current)?
+    if goal is .Apply { saved: .Some(saved), path, .. } {
+        let context = PlanContext { backend, stack: stack.clone(), base: base.clone(), path: path.clone() }
+        verify_plan(saved, context, plan, desired, current)?
+    }
     if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
     if !target.is_empty() { std.sys.Stdio.write_out("rollback $base -> $target\n")? }
     std.sys.Stdio.write_out(plan.preview)?
@@ -90,6 +100,11 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         fail Error { kind: .Cancelled, message: "import cancelled" }
     }
     if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
+    // Interactive approval may take minutes. Validate live inputs again if we waited.
+    if goal is .Apply { saved: .Some(saved), path, .. } && (!approval.auto_apply || (plan.importing && !approval.auto_import)) {
+        let context = PlanContext { backend, stack: stack.clone(), base: base.clone(), path: path.clone() }
+        verify_plan(saved, context, prepare(desired, current)?, desired, current)?
+    }
     verify_sources(backend, stack, desired)?
     let out = ""
     let working = current.clone()

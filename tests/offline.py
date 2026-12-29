@@ -650,4 +650,88 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertEqual(data['summary']['replace'],1)
         self.assertNotIn('destroy',self.operations())
 
+    def save_plan(self, path='deploy.fplan'):
+        return json.loads(self.cli('plan','dev','--out',path,'--json'))
+
+    def apply_plan(self, path='deploy.fplan', **kwargs):
+        return self.cli('apply','dev','--plan',path,'--auto-apply',**kwargs)
+
+    def test_saved_plan(self):
+        self.install_v2()
+        report = self.save_plan()
+        path = self.root/'deploy.fplan'
+        self.assertEqual(path.stat().st_mode & 0o777,0o600)
+        self.assertEqual(json.loads(self.cli('plan','show',path,'--json')),report)
+        self.assertIn('parent',self.cli('plan','show',path))
+        self.apply_plan()
+        self.assertIn('stale',self.apply_plan(ok=False))
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_plan_modified(self):
+        self.save_plan()
+        path = self.root/'deploy.fplan'
+        raw = path.read_text()
+        self.cli('plan','dev','--out',path,ok=False)
+        self.assertEqual(path.read_text(),raw)
+        path.write_text(raw.replace('parent','edited'))
+        self.apply_plan(ok=False)
+        path.write_text(raw)
+        self.desired(P)
+        self.apply_plan(ok=False)
+        self.desired(P,C)
+        with (self.root/'provider').open('a') as f:
+            f.write('# different build\n')
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
+    def test_plan_live_drift(self):
+        self.install_v2()
+        self.apply()
+        self.desired(resource('parent',version=2))
+        self.save_plan()
+        (self.root/'object-parent').write_text(resource('parent',version=9)['config'])
+        self.assertIn('stale',self.apply_plan(ok=False))
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_saved_source_change(self):
+        self.source()
+        self.consumer()
+        self.save_plan()
+        self.cli('refresh','network','--auto-apply',UID_VALUE='new-id')
+        self.apply_plan(ok=False)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_git_saved_plan(self):
+        self.remote()
+        self.save_plan()
+        self.apply_plan()
+        self.assertEqual(self.calls(),['apply parent','apply child'])
+
+    def test_plan_flags(self):
+        for args in [('apply','dev','--out','x'),('plan','dev','--plan','x'),
+                     ('plan','dev','--out'),('apply','dev','--plan','absent'),
+                     ('apply','dev','--plan','--auto-apply'),('destroy','dev','--plan','x')]:
+            self.cli(*args,ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_plan_time_tamper(self):
+        self.save_plan()
+        path = self.root/'deploy.fplan'
+        original = path.read_text()
+        stamp = json.loads(original)['issued_ns']
+        path.write_text(original.replace(str(stamp),str(stamp-1000)))
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
+    def test_plan_value_privacy(self):
+        desired = dict(P,config=json.dumps({'Item':dict(name='parent',version=1,
+                       password={'Plain':dict(value='synthetic-secret')})}))
+        self.desired(desired)
+        self.save_plan()
+        self.assertNotIn('synthetic-secret',(self.root/'deploy.fplan').read_text())
+        self.assertNotIn('synthetic-secret',self.cli('plan','show','deploy.fplan'))
+        self.desired(dict(P,config=desired['config'].replace('synthetic-secret','changed')))
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
 unittest.main()
