@@ -1468,13 +1468,24 @@ I would address these in separate, focused changes rather than attempting one la
 
 ## Phase 5 — Advanced functionality
 
+### Core engine checklist
+
 - [ ] Saved execution plans.
 - [ ] JSON plan output.
-- [ ] CI/CD approval workflows.
 - [ ] Resource lifecycle rules.
 - [ ] Bounded parallel execution.
 - [ ] Cross-stack references.
-- [ ] Additional state backends.
+
+### Separate feature plans
+
+These two workstreams have their own plans and acceptance criteria. Neither is required to complete the Phase 5 core engine checklist.
+
+| Workstream | Scope | Local plan in `.hermes/plans/` |
+| --- | --- | --- |
+| Additional state backends | Backend plugin protocol, state migration, S3 locking and storage compatibility (5C, 5D, 5H). | `2026-12-30_100513-fusion-phase-5-feature-plan.md` |
+| CI/CD approval workflows | Approved-plan execution, deployment policies, GitHub Actions, AWS OIDC and audit history (5F). | `2026-12-30_101518-fusion-phase-5f-cicd-approval-workflows-feature-plan.md` |
+
+The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecycle rules. It does not require the S3 backend if suitable private state storage is already available.
 
 ---
 
