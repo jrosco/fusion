@@ -1,0 +1,35 @@
+namespace fusion
+
+// The ENGINE — schema-agnostic. A resource is opaque {id, provider, config}; the engine
+// diffs on id, routes by provider, and shells out to provider binaries over the JSON
+// protocol. It knows nothing about what a "bucket" is, and has no dependencies.
+
+@derive(std.Json, Eq, Show)
+priv struct Resource {
+    id: str,
+    provider: str,
+    config: str,
+    depends_on: Vec<str> = [],
+}
+
+// A named stack — the config's unit of declaration. `load_stacks` decodes what the
+// config emits; the engine scopes state per stack name.
+@derive(std.Json, Eq, Show)
+priv struct Stack {
+    name: str,
+    resources: Vec<Resource>,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct Snapshot {
+    schema: u64,
+    parent: str,
+    stack: Vec<Resource>,
+}
+
+priv fn find_by_id(resources: [Resource], id: str) -> Option<Resource> {
+    for r in resources {
+        if r.id == id { return .Some(r.clone()) }
+    }
+    .None
+}

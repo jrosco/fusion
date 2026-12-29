@@ -1,0 +1,17 @@
+namespace fusion
+
+priv layer Client.Missing: Client {
+    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+        if operation != "exists" { fail Error { message: "unexpected mutation while planning" } }
+        Response { ok: true, exists: .Some(false) }
+    }
+}
+
+test "drift is planned without process access or stale previous configuration" {
+    provide { Client.Missing } {
+        let r = Resource { id: "one", provider: "stub", config: "{}" }
+        let p = prepare([r.clone()], [r])?
+        assert p.steps.len() == 1
+        assert p.steps[0].action is .Apply { previous: .None }
+    }
+}

@@ -1,0 +1,283 @@
+"""Run with python3 tests/offline.py on Linux. No cloud or network required."""
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import unittest
+
+BUILD = tempfile.TemporaryDirectory()
+BIN = Path(BUILD.name) / 'fusion'
+sp.run(['blood', 'build', 'fusion.main', '-o', BIN], check=True)
+
+
+def resource(name, *deps, version=1):
+    return dict(id=name, provider='mock', depends_on=list(deps),
+                config=json.dumps({'Item': dict(name=name, version=version)}))
+
+
+P = resource('parent')
+C = resource('child', 'parent')
+
+
+class Engine(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(PATH='/usr/bin:/bin', HOME=tmp.name, CLOUD=tmp.name,
+                        GIT_CONFIG_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='file')
+        self.script('config', '#!/bin/sh\ncat desired\n')
+        self.script('provider', """#!/usr/bin/python3
+import os, sys, json, pathlib
+root = pathlib.Path(os.environ['CLOUD'])
+op = sys.argv[1]
+item = json.loads(sys.argv[2])['Item']
+name = item['name']
+path = root / ('live-' + name)
+with (root/'calls').open('a') as log:
+    print(op, name, file=log)
+if os.getenv('FAIL') == op + ':' + name:
+    sys.exit(1)
+if op == 'apply':
+    path.write_text(str(item['version']))
+if op == 'destroy':
+    path.unlink(missing_ok=True)
+print(json.dumps({'ok':True,'exists':path.exists()}))
+""")
+        self.cli('plugin', 'install', 'mock', self.root/'provider')
+        self.desired(P, C)
+
+    def script(self, name, text):
+        path = self.root/name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def desired(self, *rs):
+        (self.root/'desired').write_text(json.dumps([dict(name='dev', resources=rs)]))
+
+    def cli(self, *args, ok=True, **env):
+        p = sp.run([BIN, *args], env={**self.env, **env}, cwd=self.root,
+                   text=True, capture_output=True, timeout=15, stdin=sp.DEVNULL)
+        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def apply(self, **kw):
+        return self.cli('apply', 'dev', '--auto-apply', **kw)
+
+    def calls(self):
+        return [s for s in (self.root/'calls').read_text().splitlines()
+                if not s.startswith('exists ')]
+
+    def test_invalid_config(self):
+        for value in ('{', '{"backend":"bad"}', '{"state_retention":0}'):
+            with self.subTest(value=value):
+                (self.root/'fusion.json').write_text(value)
+                self.apply(ok=False)
+                self.assertFalse((self.root/'calls').exists())
+
+    def test_override(self):
+        (self.root/'fusion.json').write_text('{"backend":"git"}')
+        self.cli('apply', '--state-backend', 'file', 'dev', '--auto-apply')
+        self.assertIn('mock:child', self.cli('show','dev','--state-backend','file'))
+        self.cli('show','dev','--state-backend','oops',ok=False)
+
+    def test_duplicates(self):
+        self.desired(P, P)
+        self.apply(ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_partial_apply(self):
+        self.apply(ok=False, FAIL='apply:child')
+        self.assertIn('mock:parent', self.cli('show','dev'))
+        self.apply()
+        self.assertEqual(self.calls(), ['apply parent','apply child','apply child'])
+
+    def test_partial_destroy(self):
+        self.apply()
+        self.cli('destroy','dev','--auto-apply',ok=False,FAIL='destroy:parent')
+        self.assertNotIn('mock:child', self.cli('show','dev'))
+
+    def test_partial_rollback(self):
+        self.apply()
+        self.cli('destroy','dev','--auto-apply')
+        self.cli('rollback','dev','--auto-apply',ok=False,FAIL='apply:child')
+        self.assertIn('mock:parent', self.cli('show','dev'))
+
+    def test_order(self):
+        self.apply()
+        self.desired()
+        self.apply()
+        self.assertEqual(self.calls()[-2:], ['destroy child','destroy parent'])
+
+    def test_repair(self):
+        self.apply()
+        (self.root/'live-child').unlink()
+        self.assertIn('drift', self.cli('plan','dev'))
+        self.apply()
+        self.assertEqual(self.calls()[2:], ['apply child'])
+
+    def test_unchanged(self):
+        self.apply()
+        self.desired(P, resource('child','parent',version=2))
+        self.apply()
+        self.assertEqual(self.calls()[2:], ['apply child'])
+
+    def test_atomic_head(self):
+        self.apply()
+        head = self.root/'.fusion-state/dev/HEAD'
+        with head.open() as pinned:
+            old = head.read_text()
+            self.desired(P)
+            self.apply()
+            self.assertEqual(pinned.read(), old)
+            self.assertNotEqual(head.read_text(), old)
+
+    def git(self, *args, cwd=None):
+        return sp.check_output(['git', *args], cwd=cwd or self.root,
+                               env=self.env, text=True).strip()
+
+    def remote(self):
+        self.git('init','-q')
+        self.git('init','-q','--bare','origin.git')
+        self.git('remote','add','origin',self.root/'origin.git')
+        (self.root/'fusion.json').write_text('{"backend":"git","state_retention":1}')
+        self.other = self.root/'other'
+        self.git('init','-q',self.other)
+        self.git('remote','add','origin',self.root/'origin.git',cwd=self.other)
+        for f in ('fusion.json','desired','config'):
+            (self.other/f).symlink_to(self.root/f)
+
+    def hold(self):
+        p = sp.Popen([BIN,'apply','dev'],cwd=self.root,env=self.env,
+                     stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        import select
+        self.assertTrue(select.select([p.stdout],[],[],5)[0])
+        self.assertIn('mock:parent', p.stdout.readline())
+        return p
+
+    def test_file_contention(self):
+        p = self.hold()
+        self.assertIn('lock',self.apply(ok=False))
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(p.returncode,0)
+        self.apply()
+
+    def test_git_contention_and_refresh(self):
+        self.remote()
+        p = self.hold()
+        self.root = self.other
+        self.assertIn('lock',self.apply(ok=False))
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(p.returncode,0)
+        self.assertIn('mock:child',self.cli('show','dev'))
+        self.desired(P)
+        self.apply()
+        self.root = self.other.parent
+        self.assertIn('no changes', self.apply())
+        self.cli('rollback','dev','--auto-apply')
+        self.assertTrue((self.root/'live-child').exists())
+        self.assertEqual(self.git('ls-remote','origin','refs/fusion-locks/dev'),'')
+
+    def test_git_push_failure(self):
+        self.remote()
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        self.apply(ok=False)
+        self.assertEqual(self.calls(), ['apply parent'])
+        self.assertTrue(self.git('rev-parse','refs/fusion/dev'))
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.git('update-ref','-d','refs/fusion-locks/dev',cwd=self.root/'origin.git')
+        self.apply(ok=False)  # never overwrite unpublished local state
+        self.assertEqual(self.calls(), ['apply parent'])
+
+    def test_git_unavailable(self):
+        self.remote()
+        self.git('remote','remove','origin')
+        self.cli('show','dev',ok=False)
+        self.apply(ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_lock_owner(self):
+        self.remote()
+        p = self.hold()
+        ref = 'refs/fusion-locks/dev'
+        repo = self.root/'origin.git'
+        holder = self.git('rev-parse',ref,cwd=repo)
+        tree = self.git('rev-parse',holder+'^{tree}',cwd=repo)
+        other = self.git('-c','user.name=test','-c','user.email=test@test',
+                         'commit-tree',tree,'-m','other',cwd=repo)
+        self.git('update-ref',ref,other,cwd=repo)
+        p.communicate('y\n',timeout=10)
+        self.assertEqual(self.git('rev-parse',ref,cwd=repo), other)
+        self.assertNotEqual(p.returncode,0)
+
+    def test_opaque_config(self):
+        r = resource('note')
+        r['config'] = json.dumps({'Item':dict(name='note',version=1,label='role:not-a-dependency')})
+        self.desired(r)
+        self.apply()
+        self.assertEqual(self.calls(), ['apply note'])
+
+    def test_bad_response(self):
+        self.script('provider', '#!/bin/sh\nprintf "{}"\n')
+        self.assertIn('[provider]', self.apply(ok=False))
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_error_kinds(self):
+        self.desired(C)
+        self.assertIn('[validation]', self.apply(ok=False))
+        self.desired(P)
+        self.assertIn('[cancelled]', self.cli('apply','dev',ok=False))
+        self.assertIn('[provider]', self.apply(ok=False, FAIL='apply:parent'))
+
+    def test_duplicate_stack(self):
+        data = json.loads((self.root/'desired').read_text())
+        (self.root/'desired').write_text(json.dumps(data + data))
+        self.apply(ok=False)
+
+    def test_provider_migration(self):
+        self.apply()
+        self.desired(dict(P, provider='other'))
+        self.assertIn('migration', self.apply(ok=False))
+        self.assertEqual(self.calls(), ['apply parent','apply child'])
+
+    def test_legacy_adapter(self):
+        import shutil
+        shutil.copy(Path(__file__).resolve().parents[1]/'tools/aws-config', self.root/'adapter')
+        (self.root/'adapter').chmod(0o755)
+        r = resource('bucket')
+        r['config'] = json.dumps({'Item':dict(name='bucket',version=1,principal=['role:app'])})
+        self.desired(r,resource('role:app'))
+        self.cli('apply','dev','./adapter','--auto-apply')
+        self.assertEqual(self.calls(), ['apply role:app','apply bucket'])
+
+    def test_incomplete_exists(self):
+        self.script('provider', "#!/bin/sh\nprintf '{\"ok\":true}'\n")
+        self.apply(ok=False)
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
+
+    def test_empty_head(self):
+        self.apply()
+        (self.root/'.fusion-state/dev/HEAD').write_text('')
+        self.cli('show','dev',ok=False)
+
+    def test_rollback_deletion_order(self):
+        self.desired()
+        self.apply()
+        self.desired(P)
+        self.apply()
+        self.cli('destroy','dev','--auto-apply')
+        self.desired(P,C)
+        self.apply()
+        self.cli('rollback','dev','--auto-apply')
+        self.assertEqual(self.calls()[-2:], ['destroy child','destroy parent'])
+
+    def test_state_only_rollback_lock(self):
+        self.apply()
+        head = (self.root/'.fusion-state/dev/HEAD').read_text()
+        (self.root/'.fusion-state/dev/.lock').write_text('in-use')
+        self.cli('rollback','dev',head,'--auto-apply',ok=False)
+        self.assertEqual((self.root/'.fusion-state/dev/.lock').read_text(),'in-use')
+
+unittest.main()

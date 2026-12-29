@@ -1,0 +1,51 @@
+namespace fusion
+
+// Protocol response — what every provider prints on stdout.
+@derive(std.Json)
+priv struct Response {
+    ok: bool,
+    exists: Option<bool> = .None,
+    output: str = "",
+    why: str = "",
+}
+
+priv service Client {
+    fn request(provider: str, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
+}
+
+priv fn run_provider(provider: str, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let bin = provider_bin(provider)?
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, operation)
+    std.sys.arg(mut cmd, config)
+    match previous {
+        .Some(p) => std.sys.arg(mut cmd, p),
+        .None => (),
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail Error { kind: .Provider, message: "provider '$provider' exited non-zero: ${output.stderr}" },
+        std.sys.IoError => fail Error { kind: .Provider, message: "failed to run provider '$provider' at '$bin' — is it an executable file? (try `fusion plugin install $provider <path-to-binary>`)" },
+    }
+    std.json.decode(out.stdout) catch {
+        std.json.Bad => fail Error { kind: .Provider, message: "provider '$provider' returned bad JSON" },
+    }
+}
+
+priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "exists", r.config, .None)?
+    if !response.ok { fail Error { kind: .Provider, message: response.why } }
+    match response.exists {
+        .Some(value) => value,
+        .None => fail Error { kind: .Provider, message: "${r.provider} omitted exists for ${r.id}" },
+    }
+}
+
+priv fn provider_apply(r: Resource, previous: Option<str>) -> str needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "apply", r.config, previous)?
+    if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
+}
+
+priv fn provider_destroy(r: Resource) -> str needs { Client } fails { Error } {
+    let response = Client.request(r.provider, "destroy", r.config, .None)?
+    if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
+}

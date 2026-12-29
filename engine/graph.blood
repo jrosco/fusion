@@ -1,0 +1,40 @@
+namespace fusion
+
+priv fn order_resources(resources: [Resource]) -> Vec<Resource> fails { Error } {
+    let effective: Vec<Resource> = []
+    for r in resources {
+        if r.id.is_empty() || r.provider.is_empty() || find_by_id(effective, r.id) is .Some {
+            fail Error { kind: .Validation, message: "invalid or duplicate resource: ${r.id}" }
+        }
+        effective.push(r.clone())
+    }
+    for r in effective {
+        for d in r.depends_on {
+            if find_by_id(effective, d) is .None {
+                fail Error { kind: .Validation, message: "${r.id} depends on '$d', which is not in the config\n" }
+            }
+        }
+    }
+    let sorted: Vec<Resource> = []
+    let remaining = effective.clone()
+    while remaining.len() > 0 {
+        let progressed = false
+        let next: Vec<Resource> = []
+        for r in remaining {
+            let ready = true
+            for d in r.depends_on {
+                if find_by_id(sorted, d) is .None { ready = false }
+            }
+            if ready {
+                sorted.push(r.clone())
+                progressed = true
+            }
+            else { next.push(r.clone()) }
+        }
+        if !progressed {
+            fail Error { kind: .Validation, message: "dependency cycle detected\n" }
+        }
+        remaining = next
+    }
+    sorted
+}

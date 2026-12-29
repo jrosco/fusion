@@ -1,0 +1,155 @@
+namespace fusion
+
+// StateBackend — where state snapshots are stored. The dispatch functions below
+// call through to the selected backend's primitives. Add new backends by adding a
+// variant to this enum and implementing the matching functions.
+@derive(Copy)
+priv enum StateBackend {
+    File,
+    Git,
+}
+
+priv fn backend_read_blob(backend: StateBackend, stack: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match backend {
+        .File => file_read_blob(stack, hash)?,
+        .Git => git_read_blob(hash)?,
+    }
+}
+
+priv fn backend_write_blob(backend: StateBackend, stack: str, content: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    match backend {
+        .File => file_write_blob(stack, content)?,
+        .Git => git_write_blob(content)?,
+    }
+}
+
+priv fn backend_blob_exists(backend: StateBackend, stack: str, hash: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match backend {
+        .File => file_blob_exists(stack, hash)?,
+        .Git => git_blob_exists(hash)?,
+    }
+}
+
+priv fn backend_remove_blob(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs } fails { Error } {
+    match backend {
+        .File => file_remove_blob(stack, hash)?,
+        .Git => (), // Git retains reachable history.
+    }
+}
+
+priv fn backend_read_head(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match backend {
+        .File => file_read_head(stack)?,
+        .Git => git_read_head(stack)?,
+    }
+}
+
+priv fn backend_write_head(backend: StateBackend, stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    match backend {
+        .File => file_write_head(stack, hash)?,
+        .Git => git_write_head(stack, hash)?,
+    }
+}
+
+priv fn backend_make_dir(backend: StateBackend, stack: str) needs { std.sys.Fs } fails { Error } {
+    match backend {
+        .File => file_make_dir(stack)?,
+        .Git => (),  // Git backend doesn't need a directory
+    }
+}
+
+priv fn backend_lock(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, Error } {
+    match backend {
+        .File => file_lock(stack)?,
+        .Git => git_lock(stack)?,
+    }
+}
+
+priv fn backend_unlock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match backend {
+        .File => file_unlock(stack, token)?,
+        .Git => git_unlock(stack, token)?,
+    }
+}
+
+priv fn backend_pull(backend: StateBackend, stack: str) needs { std.sys.Process } fails { Error } {
+    match backend {
+        .File => (),  // no-op
+        .Git => git_pull(stack)?,
+    }
+}
+
+priv fn backend_push(backend: StateBackend, stack: str) needs { std.sys.Process } fails { Error } {
+    match backend {
+        .File => (),  // no-op
+        .Git => git_push(stack)?,
+    }
+}
+
+priv fn read_head(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    backend_read_head(backend, stack)?
+}
+
+priv fn read_state(backend: StateBackend, stack: str) -> Vec<Resource> needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let hash = backend_read_head(backend, stack)?
+    if hash.is_empty() { return [] }
+    let content = backend_read_blob(backend, stack, hash)?
+    let snap = decode_snapshot(content)?
+    snap.stack
+}
+
+priv fn write_snapshot(backend: StateBackend, stack: str, resources: [Resource], parent: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    backend_make_dir(backend, stack)?
+    let snap = Snapshot { schema: 1, parent: parent.clone(), stack: resources.to_vec() }
+    let content = std.json.encode(snap)
+    let hash = backend_write_blob(backend, stack, content)?
+    backend_write_head(backend, stack, hash)?
+    hash
+}
+
+priv fn prune_history(backend: StateBackend, stack: str, retention: u64) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if backend is .Git { return }
+    if retention == 0 { fail Error { message: "retention must be positive" } }
+    let cur = backend_read_head(backend, stack)?
+    let depth: u64 = 0
+    let c = cur.clone()
+    while !c.is_empty() && depth < retention && backend_blob_exists(backend, stack, c)? {
+        let content = backend_read_blob(backend, stack, c)?
+        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return }
+        c = snap.parent.clone()
+        depth += 1
+    }
+    let d = c.clone()
+    while !d.is_empty() && backend_blob_exists(backend, stack, d)? {
+        let content = backend_read_blob(backend, stack, d)?
+        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return }
+        backend_remove_blob(backend, stack, d)?
+        d = snap.parent.clone()
+    }
+}
+
+priv fn read_snapshot(backend: StateBackend, stack: str, hash: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    backend_read_blob(backend, stack, hash)?
+}
+
+priv fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, Error } {
+    backend_lock(backend, stack)?
+}
+
+priv fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let chain: Vec<str> = []
+    let cur = tip.clone()
+    while !cur.is_empty() && backend_blob_exists(backend, stack, cur)? {
+        chain.push(cur.clone())
+        let content = backend_read_blob(backend, stack, cur)?
+        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return chain }
+        cur = snap.parent.clone()
+    }
+    chain
+}
+
+priv fn decode_snapshot(content: str) -> Snapshot fails { Error } {
+    let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => fail Error { message: "bad state JSON" } }
+    if snap.schema != 1 { fail Error { message: "unsupported state schema" } }
+    snap
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Optional config-side adapter for AWS manifests predating explicit depends_on."""
+import json
+import os
+import subprocess
+
+
+def references(value):
+    if isinstance(value, str) and value.startswith('role:'):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for child in value.values() if isinstance(value, dict) else value:
+            yield from references(child)
+
+
+if __name__ == '__main__':
+    config = os.environ.get('FUSION_AWS_CONFIG', './config')
+    stacks = json.loads(subprocess.check_output([config]))
+    for stack in stacks:
+        for resource in stack['resources']:
+            deps = resource.get('depends_on', [])
+            refs = (ref for ref in references(json.loads(resource['config']))
+                    if ref != resource['id'])
+            resource['depends_on'] = list(dict.fromkeys([*deps, *refs]))
+    print(json.dumps(stacks))

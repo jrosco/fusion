@@ -1,0 +1,61 @@
+namespace fusion
+
+// List a resource's parameters as `field: value`, for describing what an add/remove
+// creates or deletes.
+// The Secret variant names from the model — the engine recognises these JSON shapes
+// and redacts them from plan/show output.
+priv fn is_secret_value(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => if std.buf.len(keys) == 1 {
+            let k = std.buf.get(keys, 0).clone()
+            k == "AwsSecretsManager" || k == "Env" || k == "Plain"
+        } else { false },
+        .Null | .Bool | .Number | .Str | .List => false,
+    }
+}
+
+priv fn redact_secrets(move config: str) -> str {
+    let v = std.json.Value.parse(config) catch { std.json.Bad => return config }
+    if is_secret_value(v) { "***" } else { config }
+}
+
+priv fn describe_params(config: str) -> str {
+    let body = unwrap_body(config) ?? .Null
+    let out = ""
+    match body {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < std.buf.len(keys) {
+                let k = std.buf.get(keys, i).clone()
+                let v = std.buf.get(values, i).clone()
+                out.push("    $k: ${redact_secrets(move std.json.Value.encode(v))}\n")
+                i += 1
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => (),
+    }
+    out
+}
+
+priv fn render_plan(p: Plan) -> str {
+    if p.add.len() == 0 && p.change.len() == 0 && p.remove.len() == 0 && p.drift.len() == 0 {
+        return "no changes — state matches config\n"
+    }
+    let out = ""
+    for r in p.add {
+        out.push("+ ${r.provider}:${r.id}\n")
+        out.push(describe_params(r.config))
+    }
+    for c in p.change {
+        out.push("~ ${c.after.provider}:${c.after.id}\n")
+        out.push(diff_config(c.before.config, c.after.config))
+    }
+    for r in p.remove {
+        out.push("- ${r.provider}:${r.id}\n")
+        out.push(describe_params(r.config))
+    }
+    for r in p.drift {
+        out.push("! drift  ${r.provider}:${r.id} (missing from cloud)\n")
+    }
+    out
+}

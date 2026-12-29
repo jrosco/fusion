@@ -1,0 +1,66 @@
+namespace fusion
+
+priv fn plugins_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.fusion/plugins"
+}
+
+
+
+priv fn manifest_path() -> str needs { std.sys.Env } {
+    let dir = plugins_dir()
+    "$dir/manifest.json"
+}
+
+@derive(std.Json, Eq, Show)
+priv struct PluginEntry {
+    name: str,
+    bin: str,
+}
+
+priv fn provider_bin(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let path = manifest_path()
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError => fail Error { kind: .Provider, message: "cannot check plugin manifest" },
+    }
+    if !exists {
+        fail Error { kind: .Provider, message: "no plugins installed — run `fusion plugin install <name> <path>`" }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError => fail Error { kind: .Provider, message: "cannot read plugin manifest" },
+        std.Malformed => fail Error { kind: .Provider, message: "plugin manifest is not UTF-8" },
+    }
+    let entries: Vec<PluginEntry> = std.json.decode(text) catch {
+        std.json.Bad => fail Error { kind: .Provider, message: "plugin manifest is bad JSON" },
+    }
+    for e in entries {
+        if e.name == name { return e.bin.clone() }
+    }
+    fail Error { kind: .Provider, message: "no plugin installed for provider '$name'" }
+}
+
+priv fn plugin_install(name: str, bin: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
+    // Reject a bad target up front — the #1 footgun is passing the clone *directory*
+    // (trailing slash) instead of the built binary.
+    let st = std.sys.Fs.stat(bin) catch {
+        std.sys.IoError => fail Error { kind: .Provider, message: "'$bin' does not exist — build the provider first, then pass its binary path" },
+    }
+    if st.kind is .Dir {
+        fail Error { kind: .Provider, message: "'$bin' is a directory, not a binary — pass the built binary, e.g. .../aws-provider" }
+    }
+    let dir = plugins_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let path = manifest_path()
+    let entries: Vec<PluginEntry> = if std.sys.Fs.exists(path)? {
+        std.json.decode(std.sys.Fs.read_text(path)?)?
+    } else {
+        []
+    }
+    let kept: Vec<PluginEntry> = []
+    for e in entries {
+        if e.name != name { kept.push(e.clone()) }
+    }
+    kept.push(PluginEntry { name: name.clone(), bin: bin.clone() })
+    std.sys.write_text(path, std.json.encode(kept))?
+    "installed provider '$name'\n"
+}

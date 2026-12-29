@@ -8,7 +8,7 @@ Fusion state is **content-addressed**: every apply writes a snapshot blob whose 
                    fusion apply dev
                         │
                ┌────────▼────────┐
-               │   state.blood    │  dispatch: read_head / write_snapshot / prune_history
+               │ backend.blood    │  dispatch: read_head / write_snapshot / prune_history
                │  StateBackend    │  enum { File, Git }
                └───┬──────────┬──┘
           ┌────────▼──┐  ┌────▼─────────┐
@@ -70,231 +70,60 @@ The full engine configuration (both fields are optional):
 | `backend` | `"file"` | `"file"` or `"git"` — which backend to use |
 | `state_retention` | `10` | How many snapshots to keep before pruning |
 
-## File Backend (default)
+## File backend (default)
 
-State lives under `.fusion-state/<stack>/`:
+`.fusion-state/<stack>/HEAD` contains a snapshot ID. `<id>.json` holds the
+snapshot. Snapshot and HEAD writes use atomic replacement. A hard link creates
+`.lock` exclusively. Use a local filesystem supporting hard links and atomic
+rename. Linux/WSL requires `mktemp` and GNU `ln`. Do not remove a live lock.
+`state_retention` must be at least 1 and counts the current snapshot. Pruning
+follows the active parent chain, not detached rollback branches.
 
-```
-.fusion-state/dev/
-├── HEAD                        ← current hash (64 hex chars)
-├── <hash>.json                 ← snapshot blob
-├── <hash>.json                 ← previous snapshots (kept for rollback)
-└── .lock                       ← apply lock file (created/removed per operation)
-```
+## Git backend
 
-No remote sync. No team locking. Good for a single developer or CI.
+Requires a configured `origin`, Git, `sh`, and `mktemp`. State commits at
+`refs/fusion/<stack>` contain `snapshot.json`. Snapshot IDs shown by Fusion
+are blob IDs, not Git commit IDs. Git retains the entire commit history;
+`state_retention` does not prune Git objects. Changing backend is not migration.
 
-**Commands work as-is** — no flag needed:
-
-```bash
-fusion plan dev
-fusion apply dev
-fusion show dev
-fusion destroy dev
-```
-
-### Inspecting state (file backend)
-
-```bash
-# Current HEAD
-cat .fusion-state/dev/HEAD
-
-# Read the snapshot
-cat ".fusion-state/dev/$(cat .fusion-state/dev/HEAD).json" | python3 -m json.tool
-
-# List all snapshots (history)
-ls .fusion-state/dev/*.json
-```
-
-## Git Backend
-
-State lives as **Git objects** under custom refs. No `.fusion-state/` directory is created.
-
-```
-refs/fusion/dev                 ← the HEAD ref (points to a commit)
-  └─ tree { snapshot.json }     ← one tree containing the snapshot blob
-       └─ blob <hash>           ← the snapshot JSON
-```
-
-Each `refs/fusion/<stack>` ref points to a **commit** (not a raw blob). The commit wraps
-a tree containing a single file `snapshot.json`, which is the state blob. This is required
-for GitHub compatibility — GitHub rejects refs pointing at non-commit objects — and it gives
-us a readable history:
-
-```bash
+```sh
+git ls-remote origin 'refs/fusion/*' 'refs/fusion-locks/*'
 git log --oneline refs/fusion/dev
-# 39eeddc fusion snapshot for stack 'dev'
-# 7afb4a4 fusion snapshot for stack 'dev'
+git show refs/fusion/dev:snapshot.json
 ```
 
-Locking is **optimistic**: the engine fetches the ref before apply, then pushes after. If
-another engine pushed in between, the push is rejected (non-fast-forward). No lock files,
-no external lock service.
+Apply, destroy and rollback acquire a stack lock **before** refreshing state
+and hold it through confirmation and publication. A unique lock commit is
+published only if `refs/fusion-locks/<stack>` is absent. Release is conditional
+on the exact acquired commit. Read-only plan and show refresh without a lock;
+they are not approvals for later execution. No offline fallback: missing refs
+on a reachable origin are different from network or authentication errors.
 
-### Auto push / pull
+## Checkpoints and recovery
 
-The engine **automatically** syncs with `origin` on every command — no manual `git fetch`
-or `git push` needed:
+Each successful provider operation is checkpointed. Intermediate snapshots
+link to the previous deployment, so ordinary rollback remains per deployment.
+On failure check `fusion show dev`, then plan again. For a partial rollback,
+retry with the **explicit target ID** from the original preview. A process
+interruption between provider success and state persistence can still require
+manual reconciliation. An existence check does not inspect changed attributes.
 
-| Operation | Before | After |
-|-----------|--------|-------|
-| `plan`    | `git fetch origin refs/fusion/<stack>` | — |
-| `apply`   | fetch | `git push origin refs/fusion/<stack>` |
-| `destroy` | fetch | push |
-| `rollback`| fetch | push |
-| `show`    | fetch | — |
+A rejected Git publication stops execution, retains the recovery lock and leaves
+the local ref intact. Only clear the lock after resolving publication.
+Stop other writers, preserve the local ref and compare local and remote history
+and real infrastructure before publishing any recovery. Divergent and
+unpublished local state blocks automatic replacement. Other clones cannot see
+an unpublished commit. Never force-push over a newer deployment.
 
-If `origin` isn't configured or the network is unreachable, a warning prints to stderr and
-the command continues normally using local state.
+For stale locks first verify that the owner stopped and no recovery is in
+progress. For file state remove only that stack's stale `.lock`. For Git use
+the exact observed lock ID with a lease, not unconditional deletion:
 
-**Activate once, then forget everything:**
-
-```bash
-fusion init git                    # persist the choice
-fusion plan dev                    # pulls from origin, then diffs
-fusion apply dev                   # pulls, applies, pushes
-fusion show dev                    # pulls, then displays
-fusion destroy dev
-fusion rollback dev
+```sh
+git ls-remote origin refs/fusion-locks/dev
+# Replace OBSERVED_OID only after verifying the holder is gone.
+git push --force-with-lease=refs/fusion-locks/dev:OBSERVED_OID origin :refs/fusion-locks/dev
 ```
 
-Or use the flag for a one-off without changing `fusion.json`:
-
-```bash
-fusion plan dev --state-backend git
-```
-
-### Inspecting state (Git backend)
-
-```bash
-# View apply history
-git log --oneline refs/fusion/dev
-
-# Does the ref exist?
-git show-ref refs/fusion/dev
-
-# Read the snapshot (resolve commit → tree → blob)
-git cat-file blob refs/fusion/dev:snapshot.json | python3 -m json.tool
-
-# List all stacks
-git show-ref | grep refs/fusion/ | cut -d/ -f3
-
-# Walk the parent chain through snapshot blobs
-hash=$(git rev-parse refs/fusion/dev:snapshot.json)
-while [ -n "$hash" ]; do
-  echo "=== $hash ==="
-  content=$(git cat-file blob "$hash")
-  echo "$content" | python3 -m json.tool
-  hash=$(echo "$content" | python3 -c "import sys,json; print(json.load(sys.stdin)['parent'])")
-done
-```
-
-### Remote sync
-
-The engine handles sync automatically — no manual steps needed. But if you want to push or
-pull by hand:
-
-```bash
-git push origin refs/fusion/dev
-git fetch origin refs/fusion/dev:refs/fusion/dev
-```
-
-Before apply on a second machine, run a fetch (or let the engine's auto-pull do it).
-
-### Locking (Git backend)
-
-1. `fusion apply dev` reads `refs/fusion/dev` → hash `A`
-2. Applies changes, writes new blob `B` with `parent: A`
-3. Updates `refs/fusion/dev` to `B`
-4. On push: if `origin/refs/fusion/dev` still points at `A`, push succeeds. If it moved (someone else applied), push is rejected with "non-fast-forward".
-
-This is the same mechanism that protects Git branches — no lock file, no external service.
-
-### Switching between backends
-
-State is **not migrated automatically**. To switch:
-
-```bash
-# Persist the new backend choice
-fusion init git     # or fusion init file
-
-# State from the old backend still exists but the engine won't read it.
-# For a clean switch, re-apply:
-
-# File → Git
-fusion init git
-fusion apply dev    # writes new state as git objects
-
-# Git → File
-fusion init file
-git update-ref -d refs/fusion/dev   # optional: clean up git state
-fusion apply dev                    # writes new state under .fusion-state/
-```
-
-## Locking (both backends)
-
-| Backend | Mechanism | Failure mode |
-|---------|-----------|--------------|
-| File    | `.lock` file created/removed per operation | `fusion: cannot acquire lock` if `.lock` already exists |
-| Git     | Push-time fast-forward check | `fusion: state push rejected — someone else applied` |
-
-The lock is held only during cloud reconciliation (provider calls), not during the plan/diff phase. Two users can plan simultaneously; only one can apply at a time.
-
-## Pruning
-
-Controlled by `state_retention` in `fusion.json`:
-
-```json
-{ "state_retention": 10, "backend": "git" }
-```
-
-Default: 10. After every apply, the oldest snapshots beyond the limit are removed. The chain is walked from HEAD through `parent` pointers — snapshots not reachable from the retained chain are deleted (file backend) or left for `git gc` (Git backend).
-
-## Secret Redaction
-
-Any field whose value is a `Secret` variant (`AwsSecretsManager`, `Env`, `Plain`) is rendered as `***` in `plan` and `show` output. The raw value is still stored in state — providers resolve it at apply time.
-
-## For Agents
-
-Programmatic interaction follows the same CLI:
-
-```bash
-# One-time: persist the backend choice (or read current)
-fusion init                 # prints: current config: backend=git, retention=5
-fusion init git             # persist git backend
-fusion init --state-backend file   # flag form
-
-# Plan (JSON-friendly: count lines starting with +, -, ~, !)
-fusion plan dev             # auto-pulls before diffing
-
-# Apply with answers piped (import → apply)
-printf "y\ny\n" | fusion apply dev   # auto-pulls, applies, auto-pushes
-
-# Override backend for a single command without changing fusion.json
-fusion plan dev --state-backend file
-
-# Get current state as JSON (git backend — commit-backed)
-git cat-file blob refs/fusion/dev:snapshot.json
-
-# Get current state as JSON (file backend)
-cat ".fusion-state/dev/$(cat .fusion-state/dev/HEAD).json"
-
-# View apply history (git backend)
-git log --oneline refs/fusion/dev
-
-# List all stacks (for discovery, git backend)
-git show-ref | grep refs/fusion/ | cut -d/ -f3
-
-# Check if a stack exists (git backend)
-git show-ref --verify -q refs/fusion/dev && echo "exists" || echo "no state"
-
-# Force unlock (file backend only — git backend has no lock to clear)
-rm .fusion-state/dev/.lock
-
-# Read/update backend from fusion.json without fusion init
-python3 -c "import json; d=json.load(open('fusion.json')); d['backend']='git'; json.dump(d,open('fusion.json','w'))"
-
-# Pull/push manually if needed (engine does this automatically)
-git fetch origin refs/fusion/dev:refs/fusion/dev
-git push origin refs/fusion/dev
-```
+State stores provider configuration as submitted. Restrict access to local
+state, Git history and logs. Prefer references instead of plaintext values.

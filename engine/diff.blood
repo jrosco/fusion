@@ -1,0 +1,146 @@
+namespace fusion
+
+priv struct Change {
+    before: Resource,
+    after: Resource,
+}
+
+priv struct Plan {
+    add: Vec<Resource>,
+    change: Vec<Change>,
+    remove: Vec<Resource>,
+    drift: Vec<Resource>,
+}
+
+priv fn compute_plan(desired: [Resource], applied: [Resource]) -> Plan {
+    let add = []
+    let change = []
+    let remove = []
+    for r in desired {
+        match find_by_id(applied, r.id) {
+            .None => add.push(r.clone()),
+            .Some(a) => if a != r { change.push(Change { before: a, after: r.clone() }) },
+        }
+    }
+    for r in applied {
+        if find_by_id(desired, r.id) is .None { remove.push(r.clone()) }
+    }
+    Plan { add, change, remove, drift: [] }
+}
+
+// A resource's `config` is `std.json.encode(Resource)`: a single-key object
+// `{"Bucket": {...}}` whose inner keys are the resource's parameters. The engine diffs
+// those JSON keys generically, so every provider gets field-level diffs for free — the
+// strict standard is simply "config = a JSON object whose keys are the parameters".
+priv fn unwrap_body(config: str) -> Option<std.json.Value> {
+    let v = std.json.Value.parse(config) catch { std.json.Bad => return .None }
+    match v {
+        .Object { values, .. } => if std.buf.len(values) > 0 { .Some(std.buf.get(values, 0).clone()) } else { .None },
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+// Render `field: old -> new` for every parameter that changed, recursing into nested
+// objects and arrays so complex fields (lifecycle rules, tags, …) show the sub-field that
+// changed rather than the whole encoded value. Added shows `null ->`, removed shows
+// `-> null`.
+
+priv struct Entry {
+    key: str,
+    value: std.json.Value,
+}
+
+priv fn object_entries(move value: std.json.Value) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    if value is .Object { keys, values } {
+        let i: u64 = 0
+        while i < std.buf.len(keys) {
+            entries.push(Entry {
+                key: std.buf.get(keys, i).clone(),
+                value: std.buf.get(values, i).clone(),
+            })
+            i += 1
+        }
+    }
+    entries
+}
+
+priv fn list_items(move v: std.json.Value) -> Vec<std.json.Value> {
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            let i: u64 = 0
+            while i < std.buf.len(items) {
+                out.push(std.buf.get(items, i).clone())
+                i += 1
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => [],
+    }
+}
+
+priv fn find_value(entries: [Entry], key: str) -> Option<std.json.Value> {
+    for entry in entries {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+priv fn join_path(path: str, seg: str) -> str {
+    if path.is_empty() { seg.clone() } else { "$path.$seg" }
+}
+
+priv fn diff_value(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    if before.is_object() && after.is_object() {
+        diff_object(path, before, after)
+    } else if before.is_array() && after.is_array() {
+        diff_list(path, before, after)
+    } else {
+        let bo = std.json.Value.encode(before)
+        let ao = std.json.Value.encode(after)
+        if bo == ao { "" } else { "    ${path}: $bo -> $ao\n" }
+    }
+}
+
+priv fn diff_object(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    let old = object_entries(before)
+    let new = object_entries(after)
+    let out = ""
+    for entry in new {
+        let previous = find_value(old, entry.key) ?? .Null
+        out.push(diff_value(join_path(path, entry.key), previous, entry.value.clone()))
+    }
+    for entry in old {
+        if find_value(new, entry.key) is .None {
+            let encoded = std.json.Value.encode(entry.value)
+            out.push("    ${join_path(path, entry.key)}: $encoded -> null\n")
+        }
+    }
+    out
+}
+
+priv fn diff_list(path: str, move before: std.json.Value, move after: std.json.Value) -> str {
+    let bi = list_items(before)
+    let ai = list_items(after)
+    let out = ""
+    let n: u64 = if bi.len() > ai.len() { bi.len() } else { ai.len() }
+    let i: u64 = 0
+    while i < n {
+        if i < bi.len() && i < ai.len() {
+            out.push(diff_value("$path[$i]", bi[i].clone(), ai[i].clone()))
+        } else if i < ai.len() {
+            out.push("    + $path[$i]: ${std.json.Value.encode(ai[i].clone())}\n")
+        } else {
+            out.push("    - $path[$i]: ${std.json.Value.encode(bi[i].clone())}\n")
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn diff_config(before: str, after: str) -> str {
+    let b = unwrap_body(before) ?? .Null
+    let a = unwrap_body(after) ?? .Null
+    diff_value("", b, a)
+}
