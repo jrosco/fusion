@@ -412,6 +412,23 @@ fn diff_config(before: str, after: str) -> str {
 
 // List a resource's parameters as `field: value`, for describing what an add/remove
 // creates or deletes.
+// The Secret variant names from the model — the engine recognises these JSON shapes
+// and redacts them from plan/show output.
+fn is_secret_value(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => if std.buf.len(keys) == 1 {
+            let k = std.buf.get(keys, 0).clone()
+            k == "AwsSecretsManager" || k == "Env" || k == "Plain"
+        } else { false },
+        _ => false,
+    }
+}
+
+fn redact_secrets(move config: str) -> str {
+    let v = std.json.Value.parse(config) catch { std.json.Bad { .. } => return config }
+    if is_secret_value(v) { "***" } else { config }
+}
+
 fn describe_params(config: str) -> str {
     let body = unwrap_body(config) ?? .Null
     let out = ""
@@ -421,7 +438,7 @@ fn describe_params(config: str) -> str {
             while i < std.buf.len(keys) {
                 let k = std.buf.get(keys, i).clone()
                 let v = std.buf.get(values, i).clone()
-                out.push("    $k: ${std.json.Value.encode(v)}\n")
+                out.push("    $k: ${redact_secrets(move std.json.Value.encode(v))}\n")
                 i += 1
             }
         }
