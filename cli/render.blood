@@ -14,13 +14,39 @@ priv fn is_secret_value(v: std.json.Value) -> bool {
     }
 }
 
-priv fn redact_secrets(move config: str) -> str {
-    let v = std.json.Value.parse(config) catch { std.json.Bad => return config }
-    if is_secret_value(v) { "***" } else { config }
+// Mask before encoding a whole subtree (including additions, removals and
+// type changes). Keep the original values for equality and provider calls.
+priv fn display_json(value: std.json.Value) -> str {
+    if is_secret_value(value) { return "\"***\"" }
+    match value {
+        .Object { keys, values } => {
+            let fields: Vec<str> = []
+            let index: u64 = 0
+            while index < std.buf.len(keys) {
+                let key = std.json.encode(std.buf.get(keys, index))
+                let child = display_json(std.buf.get(values, index))
+                fields.push("$key:$child")
+                index += 1
+            }
+            let body = std.text.join(fields, ",")
+            "{$body}"
+        },
+        .List { items } => {
+            let children: Vec<str> = []
+            let index: u64 = 0
+            while index < std.buf.len(items) {
+                children.push(display_json(std.buf.get(items, index)))
+                index += 1
+            }
+            "[${std.text.join(children, ",")}]"
+        },
+        .Null | .Bool | .Number | .Str => std.json.Value.encode(value),
+    }
 }
 
 priv fn describe_params(config: str) -> str {
     let body = unwrap_body(config) ?? .Null
+    if is_secret_value(body) { return "    ***\n" }
     let out = ""
     match body {
         .Object { keys, values } => {
@@ -28,7 +54,7 @@ priv fn describe_params(config: str) -> str {
             while i < std.buf.len(keys) {
                 let k = std.buf.get(keys, i).clone()
                 let v = std.buf.get(values, i).clone()
-                out.push("    $k: ${redact_secrets(move std.json.Value.encode(v))}\n")
+                out.push("    $k: ${if is_secret_value(v) { "***" } else { display_json(v) }}\n")
                 i += 1
             }
         }
