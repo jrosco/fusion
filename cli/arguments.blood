@@ -22,15 +22,19 @@ priv struct Options {
     args: Vec<str>,
     backend: Option<str>,
     unprotect: bool,
+    json: bool,
 }
 
 priv fn parse_options(raw: [str]) -> Options fails { Error } {
+    let json = false
     let unprotect = false
     let args: Vec<str> = []
     let backend: Option<str> = .None
     let i: u64 = 0
     while i < raw.len() {
-        if raw[i] == "--allow-unprotect" && raw[0] == "apply" {
+        if raw[i] == "--json" && raw[0] == "plan" && !json {
+            json = true
+        } else if raw[i] == "--allow-unprotect" && raw[0] == "apply" {
             unprotect = true
         } else if raw[i] == "--state-backend" {
             i += 1
@@ -51,7 +55,7 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
         }
         i += 1
     }
-    Options { args, backend, unprotect }
+    Options { args, backend, unprotect, json }
 }
 
 priv fn has_flag(args: [str], name: str) -> bool {
@@ -99,6 +103,7 @@ priv fn usage() -> str {
     u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --json             emit a versioned plan report without resource values\n")
     u.push("  --allow-unprotect  explicitly clear stored lifecycle guards during apply\n")
     u.push("  --allow-replace    permit planned destroy-then-create replacements\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
@@ -145,7 +150,7 @@ priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs,
             let name = select_stack(stacks, requested)?
             let desired = find_resources(stacks, name)?
             if args[0] == "plan" {
-                std.sys.Stdio.write_out(plan_run(backend, name, desired)?)?
+                std.sys.Stdio.write_out(plan_run(backend, name, desired, options)?)?
                 return 0
             }
             std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired }, approval, config.state_retention)?)?

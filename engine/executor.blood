@@ -16,10 +16,12 @@ priv enum Goal {
     Rollback { hash: Option<str> },
 }
 
-priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource]) -> str needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], options: Options) -> str needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
-    let plan = prepare(resolve_resources(backend, stack_name, desired)?, current)?
+    let resolved = resolve_resources(backend, stack_name, desired)?
+    let plan = prepare(resolved, current)?
+    if options.json { return std.json.encode(report(stack_name, plan, resolved, current)) }
     plan.preview.clone()
 }
 

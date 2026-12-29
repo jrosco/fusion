@@ -620,4 +620,34 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         (self.root/'desired').write_text(json.dumps(data))
         self.assertIn('cycle',self.cli('plan','network',ok=False))
 
+    def report(self):
+        return json.loads(self.cli('plan','--json','dev'))
+
+    def test_json_plan(self):
+        data = self.report()
+        self.assertEqual(data['schema'],1)
+        self.assertEqual(data['stack'],'dev')
+        self.assertEqual(data['summary']['create'],2)
+        self.assertEqual([op['id'] for op in data['operations']], ['parent','child'])
+        self.assertEqual(self.calls(),[])
+        self.apply()
+        self.assertEqual(self.report()['summary']['unchanged'],2)
+        self.desired(dict(P,config=json.dumps({'Item':dict(name='parent',version=2,
+                     nested=[{'Plain':{'value':'secret-marker'}}])})))
+        changed = self.report()
+        self.assertNotIn('secret-marker',json.dumps(changed))
+        self.assertEqual([op['action'] for op in changed['operations']],['update','delete'])
+        self.cli('apply','dev','--json',ok=False)
+
+    def test_json_replacement_and_drift(self):
+        self.install_v2()
+        self.apply()
+        (self.root/'object-parent').write_text(resource('parent',version=3)['config'])
+        self.assertTrue(self.report()['operations'][0]['drift'])
+        self.desired(dict(resource('destination'),id='parent'))
+        data = self.report()
+        self.assertEqual(len(data['operations']),1)
+        self.assertEqual(data['summary']['replace'],1)
+        self.assertNotIn('destroy',self.operations())
+
 unittest.main()

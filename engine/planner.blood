@@ -1,5 +1,6 @@
 namespace fusion
 
+@derive(std.Json)
 priv enum Action {
     Apply { previous: Option<str> },
     Delete,
@@ -8,9 +9,11 @@ priv enum Action {
     Refresh,
 }
 
+@derive(std.Json)
 priv struct Operation {
     resource: Resource,
     action: Action,
+    adopting: bool = false,
 }
 
 priv struct ExecutionPlan {
@@ -63,11 +66,13 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
             continue
         }
         let previous: Option<str> = .None
+        let adopting = false
         let needed = true
         match tracked {
             .None => {
                 if provider_exists(r)? {
                     importing = true
+                    adopting = true
                     preview.push("! import ")
                 } else { preview.push("+ ") }
                 preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
@@ -85,7 +90,7 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
                 } else { needed = false }
             },
         }
-        if needed { steps.push(Operation { resource: r.clone(), action: .Apply { previous } }) }
+        if needed { steps.push(Operation { resource: r.clone(), action: .Apply { previous }, adopting }) }
     }
     let index = current.len()
     while index > 0 {

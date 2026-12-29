@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 merged. Phase 5 core: 2/5 implemented on `feat/phase-5-core`, pending review.**
+> **Implementation tracker — Phases 1–4 merged. Phase 5 core: 3/5 implemented on `feat/phase-5-core`, pending review.**
 >
 > Branch: `feat/phase-5-core` · Base: `70f9a72` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1471,7 +1471,7 @@ I would address these in separate, focused changes rather than attempting one la
 ### Core engine checklist
 
 - [ ] Saved execution plans.
-- [ ] JSON plan output.
+- [x] JSON plan output.
 - [x] Resource lifecycle rules.
 - [ ] Bounded parallel execution.
 - [x] Cross-stack references.

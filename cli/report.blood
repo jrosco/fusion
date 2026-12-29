@@ -1,0 +1,94 @@
+namespace fusion
+
+// This allowlist is intentionally separate from the executable operation schema.
+@derive(std.Json, Eq)
+priv struct ReportRow {
+    id: str,
+    provider: str,
+    action: str,
+    adopting: bool,
+    drift: bool,
+    removes_protection: bool,
+}
+
+@derive(std.Json, Eq)
+priv struct Summary {
+    create: u64 = 0,
+    update: u64 = 0,
+    recreate: u64 = 0,
+    replace: u64 = 0,
+    delete: u64 = 0,
+    retain: u64 = 0,
+    refresh: u64 = 0,
+    unchanged: u64 = 0,
+    imports: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+priv struct PlanReport {
+    schema: u64 = 1,
+    stack: str,
+    summary: Summary,
+    operations: Vec<ReportRow>,
+    sources: Vec<SourcePin>,
+}
+
+priv fn report(stack: str, plan: ExecutionPlan, desired: [Resource], current: [Resource]) -> PlanReport {
+    let summary = Summary { unchanged: desired.len() }
+    let operations: Vec<ReportRow> = []
+    let sources: Vec<SourcePin> = []
+    for item in desired {
+        for source in item.sources {
+            let seen = false
+            for pin in sources { if pin == source { seen = true } }
+            if !seen { sources.push(source.clone()) }
+        }
+    }
+    let replacing = false
+    for step in plan.steps {
+        if replacing {
+            replacing = false
+            continue
+        }
+        let r = step.resource.clone()
+        let tracked = find_by_id(current, r.id)
+        let drift = false
+        let removes_protection = false
+        if tracked is .Some(old) { removes_protection = removes_guard(old, r) }
+        if step.adopting { summary.imports += 1 }
+        if !(step.action is .Delete | .Retain) { summary.unchanged -= 1 }
+        let action = match step.action {
+            .ReplaceOld => {
+                replacing = true
+                summary.replace += 1
+                "replace"
+            },
+            .Refresh => {
+                summary.refresh += 1
+                "refresh"
+            },
+            .Retain => {
+                summary.retain += 1
+                "retain"
+            },
+            .Delete => {
+                summary.delete += 1
+                "delete"
+            },
+            .Apply { previous } => if previous is .Some || step.adopting {
+                if tracked is .Some(old) { drift = old.config == r.config }
+                summary.update += 1
+                "update"
+            } else if tracked is .Some {
+                drift = true
+                summary.recreate += 1
+                "recreate"
+            } else {
+                summary.create += 1
+                "create"
+            },
+        }
+        operations.push(ReportRow { id: r.id.clone(), provider: r.provider.clone(), action, adopting: step.adopting, drift, removes_protection })
+    }
+    PlanReport { stack: stack.clone(), summary, operations, sources }
+}
