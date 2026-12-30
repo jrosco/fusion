@@ -1,10 +1,10 @@
 namespace fusion_engine
 
 priv layer Client.Missing: Client {
-    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
-        if operation == "metadata" { return Response { ok: true, protocol: 2 } }
-        if operation == "read" { return Response { ok: true, protocol: 2, exists: .Some(false) } }
-        if operation == "plan" { return Response { ok: true, protocol: 2, action: .Some("create") } }
+    fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
+        if call is .Metadata { offer } { return fusion_protocol.negotiate(offer, false) }
+        if call is .Read { return fusion_protocol.Response { ok: true, protocol: 2, exists: .Some(false) } }
+        if call is .Plan { return fusion_protocol.Response { ok: true, protocol: 2, action: .Some("create") } }
         fail Error { message: "unexpected mutation while planning" }
     }
 }

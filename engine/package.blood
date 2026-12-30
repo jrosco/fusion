@@ -4,5 +4,6 @@ Package {
     entry: "fusion_engine.main"
     deps: [
         Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }
+        Dep { name: "fusion_protocol", source: .Path { path: "../protocol" }, caps: [] }
     ]
 }

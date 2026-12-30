@@ -59,7 +59,7 @@ priv fn bind_plan(context: PlanContext, plan: ExecutionPlan, desired: [Resource]
         steps.push(sha256_hex(std.json.encode(step)))
         if step.action is .Delete {
             let resource = step.resource.clone()
-            let response = Client.request(resource, "read", resource.config, .None)?
+            let response = Client.request(resource, .Read { config: resource.config.clone() })?
             let .Some(exists) = response.exists else { fail stale("missing deletion observation") }
             if exists {
                 let _ = observed_config(response, resource.id)?

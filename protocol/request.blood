@@ -1,0 +1,79 @@
+namespace fusion_protocol
+
+/// Payloads are provider-owned JSON objects. Preserve their exact bytes.
+@derive(Eq)
+pub enum Request {
+    Metadata { offer: Offer },
+    Read { config: str },
+    Plan { desired: str, observed: Option<str> },
+    Apply { desired: str, observed: Option<str> },
+    Destroy { config: str },
+    Import { id: str },
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ImportRequest {
+    id: str,
+}
+
+pub fn operation(request: Request) -> str {
+    match request {
+        .Metadata => "metadata",
+        .Read => "read",
+        .Plan => "plan",
+        .Apply => "apply",
+        .Destroy => "destroy",
+        .Import => "import",
+    }
+}
+
+pub fn mutates(request: Request) -> bool {
+    request is .Apply | .Destroy
+}
+
+/// Arguments after the executable, ready for a subprocess, not a shell.
+pub fn arguments(request: Request) -> Vec<str> {
+    if request is .Metadata { offer } { return ["metadata", std.json.encode(offer)] }
+    let args: Vec<str> = ["v2", operation(request)]
+    match request {
+        .Read { config } | .Destroy { config } => args.push(config.clone()),
+        .Plan { desired, observed } | .Apply { desired, observed } => {
+            args.push(desired.clone())
+            if observed is .Some(value) { args.push(value.clone()) }
+        },
+        .Import { id } => args.push(std.json.encode(ImportRequest { id: id.clone() })),
+        .Metadata => (),
+    }
+    args
+}
+
+priv fn object_payload(text: str) -> bool {
+    let value = std.json.Value.parse(text) catch { std.json.Bad => return false }
+    value.is_object()
+}
+
+/// Decode argv without invoking a provider, accessing credentials or doing I/O.
+pub fn parse_request(args: [str]) -> Option<Request> {
+    if args.len() == 2 && args[0] == "metadata" {
+        let offer: Offer = std.json.decode(args[1]) catch { std.json.Bad => return .None }
+        return .Some(.Metadata { offer })
+    }
+    if args.len() < 3 || args.len() > 4 || args[0] != "v2" { return .None }
+    let op = args[1].clone()
+    if op == "import" && args.len() == 3 {
+        let remote: ImportRequest = std.json.decode(args[2]) catch { std.json.Bad => return .None }
+        if remote.id.is_empty() { return .None }
+        return .Some(.Import { id: remote.id })
+    }
+    if !object_payload(args[2]) { return .None }
+    if op == "read" && args.len() == 3 { return .Some(.Read { config: args[2].clone() }) }
+    if op == "destroy" && args.len() == 3 { return .Some(.Destroy { config: args[2].clone() }) }
+    let observed: Option<str> = if args.len() == 4 {
+        if !object_payload(args[3]) { return .None }
+        .Some(args[3].clone())
+    } else { .None }
+    if op == "plan" { return .Some(.Plan { desired: args[2].clone(), observed }) }
+    if op == "apply" { return .Some(.Apply { desired: args[2].clone(), observed }) }
+    .None
+}

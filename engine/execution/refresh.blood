@@ -5,11 +5,11 @@ namespace fusion_engine
 priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> ExecutionPlan needs { Client } fails { Error } {
     let resource = Resource { protocol: 2, outputs: [], ..requested.clone() }
     let lookup = tracked ?? requested.clone()
-    let observed = Client.request(resource, "read", lookup.config, .None)?
+    let observed = Client.request(resource, .Read { config: lookup.config.clone() })?
     let .Some(exists) = observed.exists else { fail Error { kind: .Provider, message: "missing read.exists for ${resource.id}" } }
     let previous: Option<str> = if exists { .Some(observed_config(observed, resource.id)?) } else { .None }
-    let outputs: Vec<Attribute> = if exists { attributes(observed, resource.id)? } else { [] }
-    let proposal = Client.request(resource, "plan", resource.config, previous)?
+    let outputs: Vec<fusion_protocol.Attribute> = if exists { attributes(observed, resource.id)? } else { [] }
+    let proposal = Client.request(resource, .Plan { desired: resource.config.clone(), observed: previous.clone() })?
     let .Some(action) = proposal.action else { fail Error { kind: .Provider, message: "missing plan.action for ${resource.id}" } }
     let steps: Vec<Operation> = []
     let preview = ""

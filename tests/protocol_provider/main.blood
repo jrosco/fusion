@@ -1,0 +1,35 @@
+namespace fixture
+
+// Stateless contract fixture. Reads report absent; writes return a deterministic ID.
+@derive(std.Json)
+priv enum Payload {
+    Item { name: str, version: u64 },
+}
+
+priv fn reply(call: fusion_protocol.Request) -> fusion_protocol.Response {
+    match call {
+        .Metadata { offer } => fusion_protocol.negotiate(offer, true),
+        .Read => fusion_protocol.Response { protocol: 2, ok: true, exists: .Some(false) },
+        .Plan => fusion_protocol.Response { protocol: 2, ok: true, action: .Some("create") },
+        .Apply { desired, .. } => {
+            let item: Payload = std.json.decode(desired) catch {
+                std.json.Bad => return fusion_protocol.rejection("InvalidItem", "expected Item", false),
+            }
+            let id = match item { .Item { name, .. } => name.clone() }
+            let declaration = fusion.resource(id, "mock", item, fusion.Options {})
+            let uid = fusion_protocol.Attribute { name: "uid", value: declaration.id }
+            fusion_protocol.Response { protocol: 2, ok: true, outputs: .Some([uid]) }
+        },
+        .Destroy => fusion_protocol.Response { protocol: 2, ok: true },
+        .Import => fusion_protocol.rejection("NotFound", "no stored objects", false),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let response = match fusion_protocol.parse_request(std.os.args()) {
+        .Some(call) => reply(call),
+        .None => fusion_protocol.rejection("InvalidRequest", "malformed argv", false),
+    }
+    std.sys.Stdio.write_out(std.json.encode(response)) catch { std.sys.IoError => return 1 }
+    0
+}

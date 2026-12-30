@@ -1,35 +1,36 @@
 namespace fusion_engine
 
 priv shareable service Client {
-    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error }
+    fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error }
 }
 
-priv fn run_provider(path: str, resource: Resource, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn run_provider(path: str, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
-    if operation == "metadata" { return negotiate(provider, plugin.bin)? }
+    if call is .Metadata { return invoke(plugin, call)? }
+    let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    invoke(plugin, operation, config, previous)?
+    invoke(plugin, call)?
 }
 
-priv fn provider_apply(r: Resource, previous: Option<str>) -> Response needs { Client } fails { Error } {
-    let response = Client.request(r, "apply", r.config, previous)?
+priv fn provider_apply(r: Resource, previous: Option<str>) -> fusion_protocol.Response needs { Client } fails { Error } {
+    let response = Client.request(r, .Apply { desired: r.config.clone(), observed: previous.clone() })?
     if response.ok { response } else { fail Error { kind: .Provider, message: response.why } }
 }
 
 priv fn provider_destroy(r: Resource) -> str needs { Client } fails { Error } {
-    let response = Client.request(r, "destroy", r.config, .None)?
+    let response = Client.request(r, .Destroy { config: r.config.clone() })?
     if response.ok { response.output } else { fail Error { kind: .Provider, message: response.why } }
 }
 
-priv fn metadata(resource: Resource) -> Response needs { Client } fails { Error } {
-    let info = Client.request(resource, "metadata", "{}", .None)?
-    if info.protocol != 2 { fail Error { kind: .Provider, message: "${resource.provider} requires protocol 2" } }
+priv fn metadata(resource: Resource) -> fusion_protocol.Response needs { Client } fails { Error } {
+    let info = Client.request(resource, metadata_request())?
+    require_capabilities(resource.provider, info)?
     info
 }
 
-priv fn attributes(response: Response, id: str) -> Vec<Attribute> fails { Error } {
+priv fn attributes(response: fusion_protocol.Response, id: str) -> Vec<fusion_protocol.Attribute> fails { Error } {
     let .Some(outputs) = response.outputs else { fail Error { kind: .Provider, message: "missing outputs for $id" } }
     let names: Vec<str> = []
     for field in outputs {
@@ -42,7 +43,7 @@ priv fn attributes(response: Response, id: str) -> Vec<Attribute> fails { Error 
     outputs.clone()
 }
 
-priv fn observed_config(response: Response, id: str) -> str fails { Error } {
+priv fn observed_config(response: fusion_protocol.Response, id: str) -> str fails { Error } {
     let .Some(config) = response.config else { fail Error { kind: .Provider, message: "missing observed config for $id" } }
     let value = std.json.Value.parse(config) catch { std.json.Bad => fail Error { kind: .Provider, message: "invalid observed config for $id" } }
     if !value.is_object() { fail Error { kind: .Provider, message: "expected an observed object for $id" } }

@@ -1,0 +1,51 @@
+namespace fusion_protocol
+
+test "all v2 requests round trip without rewriting opaque payloads" {
+    let calls: Vec<Request> = [
+        .Metadata { offer: Offer { protocols: [2] } },
+        .Read { config: "{}" },
+        .Plan { desired: "{ }", observed: .Some("{}") },
+        .Apply { desired: "{}", observed: .None },
+        .Destroy { config: "{}" },
+        .Import { id: "remote id" },
+    ]
+    for call in calls { assert parse_request(arguments(call)) == .Some(call.clone()) }
+    assert arguments(calls[0])[1] == "{\"protocols\":[2]}"
+    assert arguments(calls[2])[0] == "v2"
+    assert arguments(calls[5])[2] == "{\"id\":\"remote id\"}"
+}
+
+test "reject incorrect argument shapes" {
+    assert parse_request([]) is .None
+    assert parse_request(["read", "{}"]) is .None
+    assert parse_request(["v1", "read", "{}"]) is .None
+    assert parse_request(["v2", "exists", "{}"]) is .None
+    assert parse_request(["v2", "import", "{\"id\":\"\"}"]) is .None
+    assert parse_request(["v2", "destroy", "{}", "{}"]) is .None
+    assert parse_request(["v2", "apply", "{}", "bad"]) is .None
+    assert parse_request(["metadata", "{}"]) is .None
+}
+
+test "negotiation requires v2 and explicit capabilities" {
+    let old = negotiate(Offer { protocols: [1] }, true)
+    assert !old.ok
+    let meta = negotiate(Offer { protocols: [1, 2] }, false)
+    assert meta.ok && meta.protocol == 2
+    assert !supports(meta, "import")
+    assert supports(meta, "destroy")
+    assert supports(negotiate(Offer { protocols: [2] }, true), "import")
+}
+
+test "transport preserves missing fields, structured failures and attributes" {
+    let error = rejection("Busy", "wait", true)
+    let decoded: Response = std.json.decode(std.json.encode(error))?
+    assert decoded == error
+    assert decoded.outputs is .None
+    let ok = Response { protocol: 2, ok: true, outputs: .Some([Attribute { name: "uid", value: "42" }]) }
+    let back: Response = std.json.decode(std.json.encode(ok))?
+    assert back == ok
+    let missing: Response = std.json.decode("{\"ok\":true}")?
+    assert !valid_response(missing)
+    assert !valid_response(Response { ok: true, ..error })
+    assert valid_response(ok)
+}
