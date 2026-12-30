@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,7 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**6A–6C merged; 6D pending review; 6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A–6D merged; 6E pending review.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 
@@ -1549,13 +1549,25 @@ negotiated v2 with Fusion. Offline checks covered invalid requests, plan actions
 and missing credentials. Lint reported four parameter-order advisories in the
 existing AWS helpers. A standalone consumer resolved both repositories by Git
 revision and verified the generated IDs, dependency, guards and 30-day S3 rule.
-No live AWS operations. Tag the reviewed AWS revision after merge, before 6E.
+No live AWS operations. AWS `v0.12.0` points to the merged revision `cb5777f`.
 
 ### 6E — Demonstrate the public API (`fusion-example`)
 
-- [ ] Pin matching `fusion` and `aws` packages. Show a protected bucket with an explicit role dependency, a retained resource and a normal resource.
-- [ ] Document the two-step unprotect workflow and demonstrate cross-stack outputs, JSON reports, saved-plan verification and bounded parallel execution.
-- [ ] Run the compiled example against isolated mock providers. Verify protected removal fails, retention skips provider deletion, dependency order holds and a second unchanged apply plans no mutations.
+- [x] Pin matching `fusion` and `aws` packages. Show a protected bucket with an explicit role dependency, a retained resource and a normal resource.
+- [x] Document the two-step unprotect workflow and demonstrate cross-stack outputs, JSON reports, saved-plan verification and bounded parallel execution.
+- [x] Run the compiled example against isolated mock providers. Verify protected removal fails, retention skips provider deletion, dependency order holds and a second unchanged apply plans no mutations.
+
+[Example PR #2](https://github.com/jrosco/fusion-example/pull/2) (`15bad3c`)
+pins Fusion Core `6d8181c` and AWS `v0.12.0`. The `lifecycle` stack combines a
+role dependency with bucket protection, retention and normal deletion. The
+`reports` stack consumes the recorded `dev` bucket ARN. The README explains
+saved plans, bounded execution and the separate apply required to clear a guard.
+
+Verified a clean export with Blood 0.0.25 in Ubuntu WSL against Fusion `fcf1c7e`:
+engine and config builds passed, no lint findings or dead definitions, two Blood
+tests and five offline scenarios passed. The tests used isolated mock providers,
+file and local Git backends, and exercised partial recovery, stale plans and
+no-op reapply. No live AWS or hosted state operations.
 
 **Completion criteria:** Land separately reviewable changes in dependency order (6A–6C → 6D → 6E). Record the tested revisions and clean-build, lint, Blood and offline integration results for each repository. Verify file and local Git state, partial failure recovery and stale-plan rejection. No live infrastructure is required. Additional state backends and CI/CD approvals remain separate feature plans.
 
