@@ -1,8 +1,8 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 merged. Phase 5 core: 5/5 implemented on `feat/phase-5-core`, pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6 planned.**
 >
-> Branch: `feat/phase-5-core` · Base: `70f9a72` · See §11 for scope. Original findings and line numbers are historical.
+> [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
 > - **Phase 1:** Incremental checkpoints, reverse removals, drift repair, validation, backend overrides and atomic file writes.
 > - **Phase 2:** Lock before refresh, exclusive file locks, Git ownership leases, fail-closed sync, private temp paths and Git-specific retention. See [STATE.md](STATE.md) for recovery after a failed push.
@@ -1489,6 +1489,52 @@ These two workstreams have their own plans and acceptance criteria. Neither is r
 | CI/CD approval workflows | Approved-plan execution, deployment policies, GitHub Actions, AWS OIDC and audit history (5F). | `2026-12-30_101518-fusion-phase-5f-cicd-approval-workflows-feature-plan.md` |
 
 The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecycle rules. It does not require the S3 backend if suitable private state storage is already available.
+
+## Phase 6 — Architecture and SDK standardisation
+
+**Planned, not started.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+
+**Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
+
+| Package in `jrosco/fusion` | Consumers | Owns |
+| --- | --- | --- |
+| `core/` → `fusion` | Config programs, provider models, engine | Public resource declarations, options, stacks and manifest encoding |
+| `protocol/` → `fusion_protocol` | Engine and provider executables | Version negotiation, requests, responses and diagnostics |
+| `engine/` → `fusion_engine` | CLI users (binary remains `fusion`) | Planning, guard enforcement, execution, locks, state and recovery |
+
+### 6A — Simplify the engine (`fusion`)
+
+- [ ] Require provider protocol v2. Remove v1 dispatch and fallback; retain negotiation and report unsupported versions clearly.
+- [ ] Write schema 3 for every new snapshot, including empty stacks. Define the supported read versions explicitly and reject unsupported snapshots with recovery guidance.
+- [ ] Replace legacy success fixtures with v2 fixtures and rejection tests. Verify failed negotiation or state decoding causes no provider mutations or state replacement.
+
+### 6B — Share configuration models (`fusion`)
+
+- [ ] Convert to a Blood workspace. Verify independent package imports and CLI builds; update build instructions, lint entry points and `AGENTS.md`.
+- [ ] Define `Resource`, `Options`, `Lifecycle`, `Stack`, stack construction and manifest emission in core. Keep provider payloads opaque. A config program must not need the engine or a cloud client to compile.
+- [ ] Compose `depends_on` with either `prevent_destroy` or `retain_on_delete`. Reject both guards together. The engine must enforce persisted protection on removal, replacement and rollback; clearing it requires a separate `apply --allow-unprotect`.
+- [ ] Decode the shared declarations in the engine. Keep snapshots, source pins, observed outputs, protocol selections and execution plans internal, not writable by configuration.
+- [ ] Define typed `StackOutput` references. Test literal and referenced inputs, including nested fields, missing outputs, cycles and stale source revisions.
+
+### 6C — Share provider protocol types (`fusion`)
+
+- [ ] Extract capabilities, negotiation, operation requests, responses, generated attributes and structured errors into `fusion_protocol` without introducing cloud dependencies.
+- [ ] Use the same types in the engine and a minimal test provider. Test encoding in both directions, invalid responses, retryable reads and uncertain writes.
+- [ ] Publish a tested Fusion revision for downstream packages. Verify a clean consumer can resolve both SDK packages without importing CLI code.
+
+### 6D — Migrate AWS (`fusion-provider-aws`)
+
+- [ ] Pin the Fusion SDK revision. Rename the public `model` namespace to `aws`; return shared resources instead of maintaining separate stamps, stacks and lifecycle helpers.
+- [ ] Keep S3 object lifecycle rules, IAM policies and AWS API handling in AWS. Test that protecting a bucket does not change its expiration policy or logical ID.
+- [ ] Move S3 and IAM executables to the shared protocol package. Build and run offline provider contract tests before tagging the AWS revision for the example.
+
+### 6E — Demonstrate the public API (`fusion-example`)
+
+- [ ] Pin matching `fusion` and `aws` packages. Show a protected bucket with an explicit role dependency, a retained resource and a normal resource.
+- [ ] Document the two-step unprotect workflow and demonstrate cross-stack outputs, JSON reports, saved-plan verification and bounded parallel execution.
+- [ ] Run the compiled example against isolated mock providers. Verify protected removal fails, retention skips provider deletion, dependency order holds and a second unchanged apply plans no mutations.
+
+**Completion criteria:** Land separately reviewable changes in dependency order (6A–6C → 6D → 6E). Record the tested revisions and clean-build, lint, Blood and offline integration results for each repository. Verify file and local Git state, partial failure recovery and stale-plan rejection. No live infrastructure is required. Additional state backends and CI/CD approvals remain separate feature plans.
 
 ---
 
