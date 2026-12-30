@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,7 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**6A–6B merged; 6C pending review; 6D–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A–6C merged; 6D pending review; 6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 
@@ -1538,9 +1538,18 @@ Use a merged revision for the AWS migration.
 
 ### 6D — Migrate AWS (`fusion-provider-aws`)
 
-- [ ] Pin the Fusion SDK revision. Rename the public `model` namespace to `aws`; return shared resources instead of maintaining separate stamps, stacks and lifecycle helpers.
-- [ ] Keep S3 object lifecycle rules, IAM policies and AWS API handling in AWS. Test that protecting a bucket does not change its expiration policy or logical ID.
-- [ ] Move S3 and IAM executables to the shared protocol package. Build and run offline provider contract tests before tagging the AWS revision for the example.
+- [x] Pin the Fusion SDK revision. Rename the public `model` namespace to `aws`; return shared resources instead of maintaining separate stamps, stacks and lifecycle helpers.
+- [x] Keep S3 object lifecycle rules, IAM policies and AWS API handling in AWS. Test that protecting a bucket does not change its expiration policy or logical ID.
+- [x] Move S3 and IAM executables to the shared protocol package. Build and run offline provider contract tests before tagging the AWS revision for the example.
+
+[AWS provider PR #3](https://github.com/jrosco/fusion-provider-aws/pull/3) (`8c33f97`)
+pins both SDKs to the merged Fusion revision `6d8181c`. Clean Ubuntu WSL
+export with Blood 0.0.25: 39 tests passed; the S3 and IAM binaries built and
+negotiated v2 with Fusion. Offline checks covered invalid requests, plan actions
+and missing credentials. Lint reported four parameter-order advisories in the
+existing AWS helpers. A standalone consumer resolved both repositories by Git
+revision and verified the generated IDs, dependency, guards and 30-day S3 rule.
+No live AWS operations. Tag the reviewed AWS revision after merge, before 6E.
 
 ### 6E — Demonstrate the public API (`fusion-example`)
 
