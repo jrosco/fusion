@@ -1,9 +1,0 @@
-namespace fusion
-
-test "retention defaults to ten unless configured" {
-    provide { std.sys.MemFs } {
-        assert read_engine_config()?.state_retention == 10
-        std.sys.write_text("fusion.json", "{\"state_retention\": 5}")?
-        assert read_engine_config()?.state_retention == 5
-    }
-}

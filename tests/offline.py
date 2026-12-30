@@ -8,7 +8,7 @@ import unittest
 
 BUILD = tempfile.TemporaryDirectory()
 BIN = Path(BUILD.name) / 'fusion'
-sp.run(['blood', 'build', 'fusion.main', '-o', BIN], check=True)
+sp.run(['blood', 'build', 'fusion_engine.main', '-o', BIN], check=True)
 
 
 def resource(name, *deps, version=1):
@@ -578,6 +578,58 @@ class Engine(unittest.TestCase):
             self.desired(dict(P,lifecycle=rules))
             self.apply(ok=False)
         self.assertFalse((self.root/'calls').exists())
+
+    def test_independent_sdk(self):
+        # Build in a workspace with just the SDK and consumer, not the CLI.
+        import shutil
+        tests = Path(__file__).resolve().parent
+        lab = self.root/'standalone'
+        shutil.copytree(tests.parent/'core', lab/'core')
+        shutil.copytree(tests/'sdk', lab/'example')
+        (lab/'workspace.blood').write_text('Workspace { members: ["core", "example"] }\n')
+        sp.run(['blood','build','example.main','-o',self.root/'config'],cwd=lab,check=True)
+        self.cli('apply','network','--auto-apply',UID_VALUE='published')
+        self.apply()
+        self.assertEqual(self.calls(),['apply parent','apply peer','apply app'])
+        for name,value in [('app','published'),('peer','backup')]:
+            payload = json.loads((self.root/('object-'+name)).read_text())['Item']
+            self.assertEqual(payload['settings'],[{'endpoint':value}])
+            self.assertNotIn('lifecycle',payload)
+        peer,app = self.snapshot()['stack']
+        self.assertTrue(peer['lifecycle']['retain_on_delete'])
+        self.assertTrue(app['lifecycle']['prevent_destroy'])
+        self.assertEqual(app['depends_on'],['peer'])
+        self.assertEqual(app['sources'][0]['stack'],'network')
+        self.assertIn('no changes',self.apply())
+        self.assertIn('prevent_destroy',self.cli('destroy','dev','--auto-apply',ok=False))
+        self.assertNotIn('destroy',self.operations())
+
+    def test_stale_transitive_reference(self):
+        self.source()
+        self.consumer()
+        self.apply()
+        self.cli('refresh','network','--auto-apply',UID_VALUE='updated')
+        ref = {'StackOutput':dict(stack='dev',resource='app',output='uid')}
+        leaf = dict(resource('leaf'),config=json.dumps({'Item':dict(name='leaf',version=1,endpoint=ref)}))
+        (self.root/'desired').write_text(json.dumps([dict(name='downstream',resources=[leaf])]))
+        before = self.calls()
+        self.assertIn('stale upstream',self.cli('apply','downstream','--auto-apply',ok=False))
+        self.assertEqual(self.calls(),before)
+
+    def test_manifest_boundary(self):
+        for extra in [dict(protocol=0),dict(outputs=[]),dict(sources=[]),
+                      dict(lifecyle={'prevent_destroy':True})]:
+            with self.subTest(extra=extra):
+                self.desired(P|extra)
+                self.cli('plan','dev',ok=False)
+                self.assertEqual(self.operations(),['metadata'])
+
+    def test_reference_typo(self):
+        self.source()
+        ref = dict(stack='network',resource='parent',output='uid',ouput='typo')
+        self.desired(dict(P,config=json.dumps({'Item':dict(name='parent',version=1,
+                          endpoint={'StackOutput':ref})})))
+        self.assertIn('invalid StackOutput',self.cli('plan','dev',ok=False))
 
     def source(self):
         self.install_v2()

@@ -1,0 +1,96 @@
+namespace fusion_engine
+
+// Per-app engine config, read from `fusion.json` beside config.blood. Retention is how
+// many checkpoint snapshots to keep before pruning the oldest.
+@derive(std.Json)
+priv struct Config {
+    state_retention: u64 = 10,
+    provider_timeout_ms: u64 = 120000,
+    backend: str = "file",
+}
+
+priv fn read_engine_config() -> Config needs { std.sys.Fs } fails { Error } {
+    let path = "fusion.json"
+    let present = std.sys.Fs.exists(path) catch { std.sys.IoError => fail Error { kind: .Validation, message: "cannot check fusion.json" } }
+    if !present { return Config {} }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError | std.Malformed => fail Error { kind: .Validation, message: "cannot read fusion.json" } }
+    let config: Config = std.json.decode(text) catch { std.json.Bad => fail Error { kind: .Validation, message: "invalid fusion.json" } }
+    if config.backend != "file" && config.backend != "git" { fail Error { kind: .Validation, message: "invalid backend in fusion.json" } }
+    if config.provider_timeout_ms == 0 || config.provider_timeout_ms > 3600000 {
+        fail Error { kind: .Validation, message: "provider_timeout_ms must be 1..3600000" }
+    }
+    if config.state_retention == 0 { fail Error { kind: .Validation, message: "state_retention must be positive" } }
+    config
+}
+
+priv fn load_stacks(config_bin: str) -> Vec<fusion.Stack> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, Error } {
+    let out = std.sys.Process.run(std.sys.command(config_bin))?
+    // Strict public types reject state fields even when their values are empty.
+    let stacks: Vec<fusion.Stack> = std.json.decode(out.stdout) catch {
+        std.json.Bad => fail Error { kind: .Validation, message: "invalid stack manifest: check resource and lifecycle fields; protocol, outputs and sources are state-only" },
+    }
+    let seen: Vec<str> = []
+    for s in stacks {
+        if s.name.is_empty() { fail Error { kind: .Validation, message: "empty stack name" } }
+        for name in seen {
+            if s.name == name { fail Error { kind: .Validation, message: "duplicate stack: $name" } }
+        }
+        seen.push(s.name.clone())
+    }
+    stacks
+}
+
+priv fn stack_names(stacks: [fusion.Stack]) -> str {
+    let out = ""
+    let i: u64 = 0
+    for s in stacks {
+        if i > 0 { out.push(", ") }
+        out.push(s.name)
+        i += 1
+    }
+    out
+}
+
+priv fn select_stack(stacks: [fusion.Stack], want: Option<str>) -> str fails { Error } {
+    match want {
+        .Some(name) => {
+            for s in stacks { if s.name == name { return name.clone() } }
+            fail Error { kind: .Validation, message: "no stack named '$name' — available: ${stack_names(stacks)}\n" }
+        }
+        .None => {
+            if stacks.len() == 1 { stacks[0].name.clone() }
+            else if stacks.len() == 0 { fail Error { kind: .Validation, message: "config defines no stacks\n" } }
+            else { fail Error { kind: .Validation, message: "multiple stacks defined — pass a name: ${stack_names(stacks)}\n" } }
+        }
+    }
+}
+
+priv fn find_resources(stacks: [fusion.Stack], name: str) -> Vec<Resource> fails { Error } {
+    for s in stacks {
+        if s.name != name { continue }
+        let result: Vec<Resource> = []
+        for item in s.resources {
+            result.push(Resource {
+                id: item.id.clone(), provider: item.provider.clone(), config: item.config.clone(),
+                depends_on: item.depends_on.clone(), lifecycle: item.lifecycle,
+            })
+        }
+        return result
+    }
+    fail Error { kind: .Validation, message: "no stack named '$name'\n" }
+}
+
+priv fn init_run(backend_name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    // No argument: print the current config (or the default).
+    if backend_name.is_empty() {
+        let cur = read_engine_config()?
+        return "current config: backend=${cur.backend}, retention=${cur.state_retention}\n"
+    }
+    if backend_name != "file" && backend_name != "git" {
+        fail Error { kind: .Validation, message: "backend must be 'file' or 'git', not '$backend_name'\n" }
+    }
+    let cur = read_engine_config()?
+    let config = Config { provider_timeout_ms: cur.provider_timeout_ms, state_retention: cur.state_retention, backend: backend_name.clone() }
+    std.sys.write_text("fusion.json", std.json.encode(config))?
+    "engine configured: backend=$backend_name, retention=${config.state_retention}\n"
+}

@@ -1,0 +1,99 @@
+namespace fusion_engine
+
+priv struct Producer {
+    pin: SourcePin,
+    resources: Vec<Resource>,
+}
+
+// Read each stack once per resolution. Traverse persisted edges too, so updating
+// a producer cannot introduce a cycle through an already deployed consumer.
+priv fn load_producer(backend: StateBackend, name: str, path: [str], mut cache: Vec<Producer>) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if name.is_empty() || name == "." || name.contains("..") || name.contains("/") || name.contains("\\") || name.contains(":") {
+        fail Error { kind: .Validation, message: "invalid source stack" }
+    }
+    for ancestor in path {
+        if name == ancestor { fail Error { kind: .Validation, message: "cross-stack cycle: ${std.text.join(path.to_vec(), " -> ")} -> $name" } }
+    }
+    for i in 0..cache.len() { if cache[i].pin.stack == name { return i } }
+    if path.len() > 64 { fail Error { kind: .Validation, message: "stack reference chain too deep" } }
+    backend_pull(backend, name)?
+    let head = read_head(backend, name)?
+    if head.is_empty() { fail Error { message: "no snapshot for source stack $name" } }
+    let snapshot = decode_snapshot(read_snapshot(backend, name, head)?)?
+    let next = path.to_vec()
+    next.push(name.clone())
+    for resource in snapshot.stack {
+        for source in resource.sources {
+            let index = load_producer(backend, source.stack, next, mut cache)?
+            if cache[index].pin.head != source.head { fail Error { message: "stale upstream stack: ${source.stack}; reconcile $name first" } }
+        }
+    }
+    let index = cache.len()
+    cache.push(Producer { pin: SourcePin { stack: name.clone(), head }, resources: snapshot.stack })
+    index
+}
+
+priv fn resolve_value(backend: StateBackend, stack: str, value: std.json.Value, mut cache: Vec<Producer>, mut pins: Vec<SourcePin>) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if value.is_object() {
+        let entries = object_entries(value.clone())
+        let fields: Vec<str> = []
+        for entry in entries {
+            if entry.key == "StackOutput" {
+                if entries.len() != 1 { fail Error { kind: .Validation, message: "StackOutput must be the only key" } }
+                let reference: fusion.StackOutput = std.json.decode(std.json.Value.encode(entry.value)) catch {
+                    std.json.Bad => fail Error { kind: .Validation, message: "invalid StackOutput" },
+                }
+                let index = load_producer(backend, reference.stack, [stack.clone()], mut cache)?
+                let source = cache[index].pin.clone()
+                let .Some(producer) = find_by_id(cache[index].resources, reference.resource) else {
+                    fail Error { message: "missing resource ${reference.resource} in ${reference.stack}" }
+                }
+                let seen = false
+                for pin in pins { if pin == source { seen = true } }
+                if !seen { pins.push(source) }
+                for field in producer.outputs {
+                    if field.name == reference.output { return std.json.encode(field.value) }
+                }
+                fail Error { message: "missing output ${reference.stack}.${reference.resource}.${reference.output}" }
+            }
+            let child = resolve_value(backend, stack, entry.value, mut cache, mut pins)?
+            fields.push("${std.json.encode(entry.key)}:$child")
+        }
+        let body = std.text.join(fields, ",")
+        return "{$body}"
+    }
+    if value.is_array() {
+        let children: Vec<str> = []
+        for item in list_items(value.clone()) {
+            children.push(resolve_value(backend, stack, item, mut cache, mut pins)?)
+        }
+        return "[${std.text.join(children, ",")}]"
+    }
+    std.json.Value.encode(value)
+}
+
+priv fn resolve_resources(backend: StateBackend, stack: str, resources: [Resource]) -> Vec<Resource> needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let cache: Vec<Producer> = []
+    let resolved: Vec<Resource> = []
+    for resource in resources {
+        if !resource.config.contains("StackOutput") && !resource.config.contains("\\u") {
+            resolved.push(resource.clone())
+            continue
+        }
+        let value = std.json.Value.parse(resource.config) catch { std.json.Bad => fail Error { kind: .Validation, message: "invalid config for ${resource.id}" } }
+        let sources: Vec<SourcePin> = []
+        let config = resolve_value(backend, stack, value, mut cache, mut sources)?
+        resolved.push(Resource { config, sources, ..resource.clone() })
+    }
+    order_resources(resolved)?
+}
+
+priv fn verify_sources(backend: StateBackend, stack: str, resources: [Resource]) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let cache: Vec<Producer> = []
+    for resource in resources {
+        for pin in resource.sources {
+            let index = load_producer(backend, pin.stack, [stack.clone()], mut cache)?
+            if cache[index].pin != pin { fail Error { message: "source ${pin.stack} changed; re-plan" } }
+        }
+    }
+}

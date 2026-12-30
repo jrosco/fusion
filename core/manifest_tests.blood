@@ -1,0 +1,30 @@
+namespace fusion
+
+@derive(std.Json)
+priv struct Settings {
+    endpoints: Vec<Input>,
+}
+
+test "literal strings and nested output references keep the wire contract" {
+    let settings = Settings { endpoints: [literal("a\"b"), output_ref(StackOutput { stack: "network", resource: "api", output: "url" })] }
+    assert std.json.encode(settings) == "{\"endpoints\":[\"a\\\"b\",{\"StackOutput\":{\"stack\":\"network\",\"resource\":\"api\",\"output\":\"url\"}}]}"
+}
+
+test "compose dependencies and protection without changing provider data" {
+    let settings = Settings { endpoints: [literal("local")] }
+    let app = resource("web", "example/site", settings, Options {
+        depends_on: ["network"], lifecycle: Lifecycle { prevent_destroy: true },
+    })
+    let env = stack("dev", [app.clone()])
+    let decoded: Stack = std.json.decode(std.json.encode(env))?
+    assert decoded == env
+    assert decoded.resources[0].lifecycle.prevent_destroy
+    assert decoded.resources[0].depends_on[0] == "network"
+    assert app.config == std.json.encode(settings)
+}
+
+test "reject mutually exclusive lifecycle rules before emission" {
+    let both = Lifecycle { prevent_destroy: true, retain_on_delete: true }
+    let app = resource("app", "mock", Settings { endpoints: [] }, Options { lifecycle: both })
+    assert !valid([stack("dev", [app])])
+}

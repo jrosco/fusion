@@ -1,0 +1,64 @@
+namespace fusion_engine
+
+priv fn sha256_hex(data: [u8]) -> str {
+    std.text.to_hex(std.crypto.sha256(data).to_vec())
+}
+
+priv fn states_dir(stack: str) -> str { ".fusion-state/$stack" }
+
+priv fn file_read_blob(stack: str, hash: str) -> str needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    let path = "$dir/$hash.json"
+    let ex = std.sys.Fs.exists(path) catch { std.sys.IoError => fail Error { message: "cannot check blob $hash" } }
+    if !ex {
+        fail Error { message: "snapshot '$hash' not found" }
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError => fail Error { message: "cannot read snapshot '$hash'" },
+        std.Malformed => fail Error { message: "snapshot '$hash' is not valid UTF-8" },
+    }
+}
+
+priv fn file_write_blob(stack: str, content: str) -> str needs { std.sys.Fs } fails { Error } {
+    let hash = sha256_hex(content)
+    let dir = states_dir(stack)
+    std.sys.Fs.write_atomic("$dir/$hash.json", content) catch {
+        std.sys.IoError => fail Error { message: "cannot write snapshot '$hash'" },
+    }
+    hash
+}
+
+priv fn file_blob_exists(stack: str, hash: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    std.sys.Fs.exists("$dir/$hash.json") catch { std.sys.IoError => fail Error { message: "cannot check blob $hash" } }
+}
+
+priv fn file_remove_blob(stack: str, hash: str) needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    std.sys.Fs.remove("$dir/$hash.json") catch { std.sys.IoError => fail Error { message: "cannot remove blob $hash" } }
+}
+
+priv fn file_read_head(stack: str) -> str needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    let path = "$dir/HEAD"
+    let ex = std.sys.Fs.exists(path) catch { std.sys.IoError => fail Error { message: "cannot check HEAD for '$stack'" } }
+    if !ex { return "" }
+    let tip = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError => fail Error { message: "cannot read HEAD for '$stack'" },
+        std.Malformed => fail Error { message: "HEAD for '$stack' is not valid UTF-8" },
+    }
+    if tip.is_empty() { fail Error { message: "empty HEAD for $stack" } }
+    tip
+}
+
+priv fn file_write_head(stack: str, hash: str) needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    std.sys.Fs.write_atomic("$dir/HEAD", hash) catch {
+        std.sys.IoError => fail Error { message: "cannot write HEAD for '$stack'" },
+    }
+}
+
+priv fn file_make_dir(stack: str) needs { std.sys.Fs } fails { Error } {
+    let dir = states_dir(stack)
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError => fail Error { message: "cannot create state dir for '$stack'" } }
+}

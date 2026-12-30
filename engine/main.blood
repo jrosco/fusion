@@ -1,0 +1,12 @@
+namespace fusion_engine
+
+priv layer Client.Subprocess(path: str): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn request(resource: Resource, operation: str, config: str, previous: Option<str>) -> Response fails { Error } {
+        run_provider(path, resource, operation, config, previous)?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let path = manifest_path()
+    provide { std.sys.Host, std.tasks.PoolTasks, Client.Subprocess(path) } { dispatch() }
+}

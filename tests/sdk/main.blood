@@ -1,0 +1,35 @@
+namespace example
+
+// A tiny provider model: only fields accepting references need fusion.Input.
+@derive(std.Json)
+priv struct Setting {
+    endpoint: fusion.Input,
+}
+
+@derive(std.Json)
+priv enum Payload {
+    Item { name: str, version: u64, settings: Vec<Setting> },
+}
+
+priv fn item(name: str, endpoint: fusion.Input, options: fusion.Options) -> fusion.Resource {
+    let data = Payload.Item {
+        name: name.clone(), version: 1, settings: [Setting { endpoint: endpoint.clone() }],
+    }
+    fusion.resource(name, "mock", data, options)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let parent = item("parent", fusion.literal("local"), fusion.Options {})
+    let peer = item("peer", fusion.literal("backup"), fusion.Options {
+        lifecycle: fusion.Lifecycle { retain_on_delete: true },
+    })
+    let upstream = fusion.StackOutput { stack: "network", resource: "parent", output: "uid" }
+    let app = item("app", fusion.output_ref(upstream), fusion.Options {
+        depends_on: ["peer"],
+        lifecycle: fusion.Lifecycle { prevent_destroy: true },
+    })
+    fusion.run([
+        fusion.stack("network", [parent]),
+        fusion.stack("dev", [app, peer]),
+    ])
+}

@@ -19,10 +19,12 @@ for the wire contract and [STATE.md](STATE.md) before changing state or locking.
 
 ## Code layout and style
 
-Keep one `fusion` package and `namespace fusion`. `main.blood` wires services;
-`model.blood` and `errors.blood` define shared types. Put CLI and presentation in
-`cli/`, planning and reconciliation in `engine/`, persistence and locks in `state/`,
-and subprocess and plugin handling in `provider/`.
+Run Blood commands from the workspace root. `core/` (`namespace fusion`) is
+an independently consumable configuration SDK. Keep it free of engine and
+provider dependencies. `engine/` (`namespace fusion_engine`) owns the binary,
+private state records and runtime services. Its subdirectories are `cli/`,
+`execution/`, `state/` and `provider/`. Declare public manifest fields in core;
+never accept protocol selections, pins or generated outputs from config.
 
 Follow the [Blood style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md).
 Use live APIs supported by the installed compiler, not unshipped target syntax.
@@ -50,10 +52,11 @@ For a Windows-created linked worktree, run repository Git commands on Windows;
 the Linux tests create their own disposable Git repositories.
 
 ```sh
-blood check && blood lint --dead --entry fusion.main && blood test && python3 tests/offline.py
+blood check && blood test && python3 tests/offline.py
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref
 ```
 
-The offline suite builds `fusion.main` in a temporary directory and uses mock
+The offline suite builds `fusion_engine.main` in a temporary directory and uses mock
 providers, isolated home directories and local Git remotes. It needs no cloud
 credentials. Use `blood test --list` after moving tests. For bug fixes, reproduce
 the failure before changing the implementation, then add regression coverage.

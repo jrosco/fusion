@@ -1,0 +1,7 @@
+namespace fusion_engine
+
+test "provider failures preserve the protocol reason field" {
+    let response: Response = std.json.decode("{\"ok\":false,\"why\":\"not found\"}")?
+    assert !response.ok
+    assert response.why == "not found"
+}
