@@ -26,10 +26,19 @@ Use trusted binaries. Reinstall any v1 or unversioned entry with a v2 provider;
 `--negotiate` is no longer needed or accepted. A failed handshake leaves the
 previous registration intact.
 
-**Breaking change:** Only schema 3 snapshots with v2 resources are supported.
-Back up state before upgrading. If rejected, preserve the original state and use
-a compatible engine to inspect it. Do not delete state or edit version numbers.
-See [state and recovery](STATE.md#provider-state-and-recovery-locks).
+**State upgrade:** Normal operations require schema 3 and v2 providers. Back up
+state first. For schema 2 snapshots containing only v2 resources, run these
+commands from your application directory, reviewing the preview before migration:
+
+```console
+fusion state version dev
+fusion state migrate dev --dry-run
+fusion state migrate dev
+fusion show dev
+```
+
+Migration writes a new snapshot, not cloud resources. Never delete state or edit
+version numbers to bypass validation. See [upgrade and recovery](STATE.md#schema-2-to-3).
 
 ## Usage
 

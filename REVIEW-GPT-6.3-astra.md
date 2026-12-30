@@ -1507,8 +1507,9 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 - [x] Require provider protocol v2. Remove v1 dispatch and fallback; retain negotiation and report unsupported versions clearly.
 - [x] Write schema 3 for every new snapshot, including empty stacks. Define the supported read versions explicitly and reject unsupported snapshots with recovery guidance.
 - [x] Replace legacy success fixtures with v2 fixtures and rejection tests. Verify failed negotiation or state decoding causes no provider mutations or state replacement.
+- [x] Add `state version` and explicit `state migrate` with `--dry-run` for schema 2 snapshots containing only v2 resources. Verify file and Git history, no provider calls, repeat runs, contention and publication recovery.
 
-Only schema 3 with explicit protocol 2 resource records is supported. There is no automatic state migration. See [state upgrade guidance](STATE.md#provider-state-and-recovery-locks).
+Normal operations still require schema 3. See [state upgrade guidance](STATE.md#schema-2-to-3).
 
 ### 6B — Share configuration models (`fusion`)
 

@@ -99,18 +99,51 @@ on the exact acquired commit. Read-only plan and show refresh without a lock;
 they are not approvals for later execution. No offline fallback: missing refs
 on a reachable origin are different from network or authentication errors.
 
+## Schema 2 to 3
+
+Run the same Fusion build and backend selection throughout. Back up the stack's
+state directory or Git state ref first. Upgrade all writers before resuming work.
+
+```sh
+fusion state version dev
+fusion state migrate dev --dry-run
+# Review the stack, snapshot ID and resource count before proceeding.
+fusion state migrate dev
+fusion state version dev
+fusion show dev
+```
+
+Version inspection reads the current schema. Preview runs the migration checks
+without acquiring a write lock, creating a snapshot or publishing anything.
+Both commands can fetch and fast-forward the local Git state ref. The real
+migration locks and re-reads authoritative state, so rerun the preview if another
+writer has been active. Git requires access to origin. None of these state
+commands runs the application's config program or any provider.
+
+The only upgrade is schema 2 with **every** resource already on protocol 2.
+It checks the dependency graph, opaque JSON objects and output names. It preserves
+IDs, provider names, resource order, config strings, dependencies and outputs.
+Both lifecycle guards default to false and source pins to empty. A new schema 3
+snapshot links to the previous HEAD without pruning. Repeating the migration on
+schema 3 does not create another snapshot. Generate fresh saved plans afterwards.
+
+`show` lists older snapshot IDs, but rollback and diff still require schema 3
+snapshots. Use a compatible engine on a backup to inspect older resources.
+Unsupported schemas, mixed v1/v2 stacks and malformed input are not converted.
+Preserve the original state for diagnosis. If publishing fails, keep the local
+commit and recovery lock and follow the recovery instructions below; do not
+retry from a different clone or overwrite the remote ref.
+
 ## Provider state and recovery locks
 
 All snapshots, including empty stacks and partial checkpoints, use **schema 3**.
 Every stored resource must declare `protocol: 2`. `outputs` contains public
 name/value strings. Neither field belongs in the desired manifest.
 
-This is a pre-1.0 breaking change, not a migration. Back up state and check the
-current snapshot and any rollback targets before switching engines. Schema 1,
-schema 2, unknown schemas and missing or incompatible resource protocols are
-rejected. Preserve the state and inspect it with a compatible engine. Never
-reset HEAD, delete state or relabel a snapshot to bypass validation. Reinstalling
-a provider does not upgrade a snapshot.
+Normal execution does not migrate state automatically. Schema 2 can be
+[upgraded explicitly](#schema-2-to-3). Reinstalling a plugin is not a state
+migration. Never delete state, reset HEAD or edit version numbers to bypass
+validation.
 
 Import and refresh lock and publish just like apply. Refresh is all-or-nothing:
 a missing object, failed read or incompatible resource aborts before committing the new

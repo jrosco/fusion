@@ -815,4 +815,129 @@ class Engine(unittest.TestCase):
         self.assertEqual((self.root/'events').read_text().splitlines(),
             ['start parent','finish parent','start leaf','finish leaf'])
 
+    def legacy_snapshot(self):
+        self.script('config', '#!/bin/sh\ntouch config-ran; exit 1\n')
+        records = [dict(r, protocol=2, outputs=[dict(name='uid', value='private-marker')])
+                   for r in (P,C)]
+        return dict(schema=2, parent='', stack=records)
+
+    def seed_file(self, data):
+        import hashlib
+        base = self.root/'.fusion-state/dev'
+        base.mkdir(parents=True,exist_ok=True)
+        raw = json.dumps(data).encode()
+        tip = hashlib.sha256(raw).hexdigest()
+        (base/(tip+'.json')).write_bytes(raw)
+        (base/'HEAD').write_text(tip)
+        return base,tip
+
+    def untouched(self):
+        self.assertFalse((self.root/'config-ran').exists())
+        self.assertEqual(self.operations(),['metadata'])  # setup registration only
+        self.assertEqual(self.calls(),[])
+
+    def test_migration_file(self):
+        data = self.legacy_snapshot()
+        base,tip = self.seed_file(data)
+        before = {p:p.read_bytes() for p in base.iterdir()}
+        self.assertIn('schema 2',self.cli('state','version','dev'))
+        self.assertIn('unsupported',self.cli('show','dev',ok=False))
+        preview = self.cli('state','migrate','dev','--dry-run')
+        self.assertIn('2 -> 3',preview)
+        self.assertNotIn('private-marker',preview)
+        self.assertEqual(before,{p:p.read_bytes() for p in base.iterdir()})
+        (base/'.lock').write_text('busy')
+        self.cli('state','migrate','dev',ok=False)
+        self.assertEqual((base/'HEAD').read_text(),tip)
+        (base/'.lock').unlink()
+        self.assertIn('2 -> 3',self.cli('state','migrate','dev'))
+        self.assertIn('schema 3',self.cli('state','version','dev'))
+        self.assertIn(tip,self.cli('show','dev'))
+        self.assertEqual((base/(tip+'.json')).read_bytes(),before[base/(tip+'.json')])
+        expected = [dict(r,lifecycle=dict(prevent_destroy=False,retain_on_delete=False),sources=[])
+                    for r in data['stack']]
+        self.assertEqual(self.snapshot(),dict(schema=3,parent=tip,stack=expected))
+        head = (base/'HEAD').read_text()
+        self.assertIn('already',self.cli('state','migrate','dev'))
+        self.assertEqual((base/'HEAD').read_text(),head)
+        self.untouched()
+
+    def test_migration_history(self):
+        data = self.legacy_snapshot()
+        base,ancestor = self.seed_file(dict(data,stack=[]))
+        for r in data['stack']:
+            r.update(lifecycle=dict(prevent_destroy=False,retain_on_delete=False),sources=[])
+        _,old = self.seed_file(dict(data,parent=ancestor))
+        self.cli('state','migrate','dev')
+        history = self.cli('show','dev')
+        self.assertIn(old,history)
+        self.assertIn(ancestor,history)
+        self.assertIn('unsupported',self.cli('rollback','dev','--auto-apply',ok=False))
+        self.untouched()
+        self.script('config', '#!/bin/sh\ncat desired\n')
+        for r in data['stack']:
+            (self.root/('object-'+r['id'])).write_text(r['config'])
+        self.apply()
+        self.assertEqual(self.calls(),[])
+        self.assertTrue((base/(old+'.json')).exists())
+
+    def test_migration_corrupt_file(self):
+        base,tip = self.seed_file(self.legacy_snapshot())
+        (base/(tip+'.json')).write_text('{}')
+        self.assertIn('HEAD',self.cli('state','migrate','dev',ok=False))
+        self.assertEqual((base/'HEAD').read_text(),tip)
+        self.untouched()
+
+    def test_migration_invalid(self):
+        data = self.legacy_snapshot()
+        for args in [('version',),('version','dev','--dry-run'),('migrate','dev','extra'),
+                     ('migrate','dev','--auto-apply'),('migrate','absent')]:
+            self.cli('state',*args,ok=False)
+        for change in [dict(schema=1),dict(schema=4),dict(stack=[P]),
+                       dict(stack=[dict(P,protocol=1)]),dict(stack=[dict(C,protocol=2)]),
+                       dict(stack=[dict(P,config='broken',protocol=2)]),
+                       dict(stack=[dict(P,protocol=2,lifecycle={'prevent_destory':True})])]:
+            base,tip = self.seed_file(data | change)
+            for flags in [[],['--dry-run']]:
+                self.cli('state','migrate','dev',*flags,ok=False)
+                self.assertEqual((base/'HEAD').read_text(),tip)
+                self.assertFalse((base/'.lock').exists())
+        self.untouched()
+
+    def seed_git(self):
+        data = self.legacy_snapshot()
+        self.remote()
+        (self.root/'snapshot.json').write_text(json.dumps(data))
+        self.git('add','snapshot.json')
+        self.git('-c','user.name=test','-c','user.email=test@localhost','commit','-qm','fixture')
+        self.git('push','-q','origin','HEAD:refs/fusion/dev')
+        return self.git('rev-parse','HEAD')
+
+    def test_migration_git(self):
+        tip = self.seed_git()
+        ref = 'refs/fusion/dev'
+        self.assertIn('schema 2',self.cli('state','version','dev'))
+        self.cli('state','migrate','dev','--dry-run')
+        self.assertFalse(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.assertEqual(self.git('ls-remote','origin',ref).split()[0],tip)
+        self.cli('state','migrate','dev')
+        self.assertEqual(self.git('rev-parse',ref+'^'),tip)
+        new = self.git('rev-parse',ref)
+        self.assertEqual(self.git('ls-remote','origin',ref).split()[0],new)
+        self.assertFalse(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.untouched()
+        self.root = self.other
+        self.assertIn('resources (2)',self.cli('show','dev'))
+        self.cli('state','migrate','dev')
+        self.assertEqual(self.git('rev-parse',ref),new)
+
+    def test_migration_recovery(self):
+        tip = self.seed_git()
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        self.assertIn('[recovery]',self.cli('state','migrate','dev',ok=False))
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.assertEqual(self.git('ls-remote','origin','refs/fusion/dev').split()[0],tip)
+        self.assertEqual(self.git('rev-parse','refs/fusion/dev^'),tip)
+        self.untouched()
+
 unittest.main()

@@ -252,6 +252,8 @@ fusion plan show FILE [--json]
 fusion apply [stack] [config-bin] [--plan FILE] [--parallelism N]
     [--auto-apply] [--auto-import] [--allow-replace] [--allow-unprotect]
 fusion destroy <stack> [--auto-apply]
+fusion state version <stack>                    # inspect HEAD without a provider
+fusion state migrate <stack> [--dry-run]         # explicit schema 2 to 3 upgrade
 fusion show <stack> [hash]                       # current state + rollback history
 fusion rollback <stack> [hash]                   # reconcile to an earlier snapshot
 fusion plugin install <name> <binary-path>

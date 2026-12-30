@@ -137,14 +137,21 @@ priv fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, 
     backend_lock(backend, stack)?
 }
 
+@derive(std.Json)
+priv struct HistoryLink {
+    parent: str,
+}
+
 priv fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let chain: Vec<str> = []
     let cur = tip.clone()
     while !cur.is_empty() && backend_blob_exists(backend, stack, cur)? {
         chain.push(cur.clone())
         let content = backend_read_blob(backend, stack, cur)?
-        let snap = decode_snapshot(content)?
-        cur = snap.parent.clone()
+        // An upgraded stack may have older ancestors. Never execute their resources.
+        let header: HistoryLink = std.json.decode(content) catch { std.json.Bad => fail Error { message: "bad snapshot history" } }
+        for seen in chain { if seen == header.parent { fail Error { message: "cycle in snapshot history" } } }
+        cur = header.parent.clone()
     }
     chain
 }
@@ -157,7 +164,7 @@ priv fn decode_snapshot(content: str) -> Snapshot fails { Error } {
 
 priv fn validate_snapshot(snap: Snapshot) fails { Error } {
     if snap.schema != 3 {
-        fail Error { message: "unsupported state schema ${snap.schema}; expected 3. Preserve state and use a compatible engine to inspect it" }
+        fail Error { message: "unsupported state schema ${snap.schema}; expected 3. For schema 2 preview `fusion state migrate <stack> --dry-run`; otherwise preserve state and use a compatible engine" }
     }
     for resource in snap.stack {
         if resource.protocol != 2 {
