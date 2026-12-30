@@ -189,6 +189,36 @@ The first four capabilities are mandatory; `import` is optional. A failed
 handshake does not replace the previous registration. Reinstall legacy or
 unversioned entries with a v2 binary. There is no fallback to v1.
 
+### Blood provider SDK
+
+The `fusion_protocol` package has no cloud, CLI or host dependencies. For
+workspace consumers, use a path dependency on `protocol/` with `caps: []`.
+For Git consumers pin the same revision as `core/` if both are imported:
+
+```blood
+Dep { name: "fusion", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "8974cb648bcace10736fcb3cf546431588731213", path: "core" }, caps: [.Stdio] }
+Dep { name: "fusion_protocol", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "8974cb648bcace10736fcb3cf546431588731213", path: "protocol" }, caps: [] }
+```
+
+These are the tested Phase 6C review pins. Prefer a merged revision or release
+tag when adopting the packages after review.
+
+- `parse_request(std.os.args())` returns an optional `Request` without running
+  any operation. Invalid prefixes, arity, non-object payloads and missing import
+  IDs are rejected. The provider must still decode and validate its own model.
+- `arguments(request)` produces the inverse argv (no executable). `Plan` and
+  `Apply` carry the desired JSON and optional observed JSON separately.
+- Reply to `Metadata` using `negotiate(offer, allow_import)`. Use `Response`
+  with explicit `protocol: 2, ok: true` and the operation-specific fields below.
+  `outputs: .Some([])` is distinct from missing outputs. Public output pairs are
+  `Attribute` records. `rejection(code, message, retryable)` creates a failure.
+- `valid_response` checks the version and success/error envelope only. The
+  engine checks required capabilities, observed data and action semantics.
+  `mutates` identifies apply and destroy so they are never automatically retried.
+
+The [test provider](tests/protocol_provider/main.blood) is stateless and for
+contract tests only. It builds independently of `fusion_engine`.
+
 ### Calls
 
 Each row lists the argv **after** the executable. JSON arguments are single

@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,7 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**6A merged; 6B pending review; 6C–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A–6B merged; 6C pending review; 6D–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 
@@ -1525,9 +1525,16 @@ fusion_engine.main -o ./fusion`. AWS and application migrations remain separate.
 
 ### 6C — Share provider protocol types (`fusion`)
 
-- [ ] Extract capabilities, negotiation, operation requests, responses, generated attributes and structured errors into `fusion_protocol` without introducing cloud dependencies.
-- [ ] Use the same types in the engine and a minimal test provider. Test encoding in both directions, invalid responses, retryable reads and uncertain writes.
-- [ ] Publish a tested Fusion revision for downstream packages. Verify a clean consumer can resolve both SDK packages without importing CLI code.
+- [x] Extract capabilities, negotiation, operation requests, responses, generated attributes and structured errors into `fusion_protocol` without introducing cloud dependencies.
+- [x] Use the same types in the engine and a minimal test provider. Test encoding in both directions, invalid responses, retryable reads and uncertain writes.
+- [x] Publish a tested Fusion revision for downstream packages. Verify a clean consumer can resolve both SDK packages without importing CLI code.
+
+Tested [review revision `8974cb6`](https://github.com/jrosco/fusion/commit/8974cb648bcace10736fcb3cf546431588731213)
+with Blood 0.0.25 in Ubuntu WSL. Clean export: compiler and build passed, zero
+lint findings or dead definitions, 25 Blood and 88 offline tests passed. A clean
+external provider resolved both Git dependencies at that revision (`core/` and
+`protocol/`) and built without the engine. See [SDK imports](PROTOCOL.md#blood-provider-sdk).
+Use a merged revision for the AWS migration.
 
 ### 6D — Migrate AWS (`fusion-provider-aws`)
 

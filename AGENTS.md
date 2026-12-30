@@ -21,7 +21,10 @@ for the wire contract and [STATE.md](STATE.md) before changing state or locking.
 
 Run Blood commands from the workspace root. `core/` (`namespace fusion`) is
 an independently consumable configuration SDK. Keep it free of engine and
-provider dependencies. `engine/` (`namespace fusion_engine`) owns the binary,
+provider dependencies. `protocol/` (`namespace fusion_protocol`) is the shared
+v2 wire contract and must keep `caps: []`. Do not duplicate request/response
+types in the engine. Keep subprocess execution, timeout, recovery and retry
+policy in the engine. `engine/` (`namespace fusion_engine`) owns the binary,
 private state records and runtime services. Its subdirectories are `cli/`,
 `execution/`, `state/` and `provider/`. Declare public manifest fields in core;
 never accept protocol selections, pins or generated outputs from config.
@@ -53,7 +56,7 @@ the Linux tests create their own disposable Git repositories.
 
 ```sh
 blood check && blood test && python3 tests/offline.py
-blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate
 ```
 
 The offline suite builds `fusion_engine.main` in a temporary directory and uses mock
