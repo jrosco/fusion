@@ -1,0 +1,42 @@
+namespace fusion_engine
+
+// State-only provider attributes, separate from ordinary human-readable output.
+@derive(std.Json, Eq, Show)
+priv struct Attribute {
+    name: str,
+    value: str,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SourcePin {
+    stack: str,
+    head: str,
+}
+
+// Engine records extend the public declaration with state-only fields.
+@derive(std.Json, Eq, Show)
+priv struct Resource {
+    id: str,
+    provider: str,
+    config: str,
+    depends_on: Vec<str> = [],
+    lifecycle: fusion.Lifecycle = fusion.Lifecycle {},
+    sources: Vec<SourcePin> = [],
+    // Zero means unset in desired configuration. State requires an explicit v2 stamp.
+    protocol: u64 = 0,
+    outputs: Vec<Attribute> = [],
+}
+
+@derive(std.Json, Eq, Show)
+priv struct Snapshot {
+    schema: u64,
+    parent: str,
+    stack: Vec<Resource>,
+}
+
+priv fn find_by_id(resources: [Resource], id: str) -> Option<Resource> {
+    for r in resources {
+        if r.id == id { return .Some(r.clone()) }
+    }
+    .None
+}

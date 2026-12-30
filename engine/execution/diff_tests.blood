@@ -1,0 +1,44 @@
+namespace fusion_engine
+
+test "opaque resources are compared by ID" {
+    let desired: Vec<Resource> = [
+        Resource { id: "a", provider: "aws", config: "{}" },
+        Resource { id: "b", provider: "aws", config: "{\"new\":true}" },
+    ]
+    let applied: Vec<Resource> = [
+        Resource { id: "b", provider: "aws", config: "{\"old\":true}" },
+        Resource { id: "c", provider: "aws", config: "{}" },
+    ]
+    let p = compute_plan(desired, applied)
+    assert p.add.len() == 1
+    assert p.add[0].id == "a"
+    assert p.change.len() == 1
+    assert p.change[0].after.id == "b"
+    assert p.remove.len() == 1
+    assert p.remove[0].id == "c"
+}
+
+test "field diffs omit unchanged values" {
+    let before = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Enabled\",\"tags\":null}}"
+    let after = "{\"Bucket\":{\"name\":\"b\",\"reg\":\"r\",\"versioning\":\"Suspended\",\"tags\":[{\"k\":\"v\"}]}}"
+    let d = diff_config(before, after)
+    assert d.contains("versioning:")
+    assert d.contains("tags:")
+    assert !d.contains("name:")
+    assert !d.contains("reg:")
+}
+
+test "field diffs recurse into arrays and objects" {
+    let before = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Enabled\"}],\"public_access_block\":{\"block_public_acls\":false}}}"
+    let after = "{\"Bucket\":{\"lifecycle\":[{\"id\":\"r\",\"status\":\"Disabled\"}],\"public_access_block\":{\"block_public_acls\":true}}}"
+    let d = diff_config(before, after)
+    assert d.contains("lifecycle[0].status: \"Enabled\" -> \"Disabled\"")
+    assert d.contains("public_access_block.block_public_acls: false -> true")
+    assert !d.contains("id:")  // the unchanged lifecycle id is omitted
+}
+
+test "a removed field keeps its previous value in the diff" {
+    let before = "{\"Item\":{\"label\":\"old\",\"count\":1}}"
+    let after = "{\"Item\":{\"count\":1}}"
+    assert diff_config(before, after).contains("label: \"old\" -> null")
+}

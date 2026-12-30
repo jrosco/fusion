@@ -1,0 +1,154 @@
+namespace fusion_engine
+
+priv struct Run {
+    backend: StateBackend,
+    stack: str,
+    lock: str,
+    base: str,
+    total: u64,
+}
+
+priv struct Progress {
+    working: Vec<Resource>,
+    completed: u64 = 0,
+    last: str = "",
+    output: str = "",
+    stopped: bool = false,
+}
+
+priv struct Completion {
+    id: str,
+    saved: Option<Resource>,
+    output: str,
+}
+
+priv fn execute_one(step: Operation) -> Completion needs { Client } fails { Error } {
+    let out = ""
+    let r = step.resource.clone()
+    let saved: Option<Resource> = match step.action {
+        .Delete | .ReplaceOld => {
+            out.push(provider_destroy(r)?)
+            .None
+        },
+        .Retain => .None,
+        .Refresh => .Some(r.clone()),
+        .Apply { previous } => {
+            let response = provider_apply(r, previous)?
+            out.push(response.output)
+            let outputs = attributes(response, r.id) catch {
+                Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
+            }
+            .Some(Resource { outputs, ..r.clone() })
+        },
+    }
+    Completion { id: r.id.clone(), saved, output: out }
+}
+
+// A single writer checkpoints each finished operation before the next wave.
+// Partial snapshots are siblings: normal rollback remains per deployment.
+priv fn record(run: Run, mut progress: Progress, result: Completion) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    if progress.stopped { fail Error { kind: .Recovery, message: "checkpoint writer stopped" } }
+    progress.stopped = true
+    verify_lock(run.backend, run.stack, run.lock)?
+    let next: Vec<Resource> = []
+    for old in progress.working { if old.id != result.id { next.push(old.clone()) } }
+    if result.saved is .Some(item) { next.push(item.clone()) }
+    progress.working = next
+    progress.completed += 1
+    progress.output.push(result.output)
+    if progress.completed < run.total {
+        let partial = write_snapshot(run.backend, run.stack, progress.working, run.base)?
+        publish(run.backend, run.stack, run.lock)?
+        if !progress.last.is_empty() && progress.last != partial { backend_remove_blob(run.backend, run.stack, progress.last)? }
+        progress.last = partial
+    }
+    progress.stopped = false
+}
+
+priv struct Level {
+    id: str,
+    depth: u64,
+}
+
+priv fn depth(levels: [Level], id: str) -> u64 {
+    for entry in levels { if entry.id == id { return entry.depth } }
+    0
+}
+
+// Include unchanged nodes: a path through a no-op is still a dependency.
+priv fn levels(ordered: [Resource]) -> Vec<Level> {
+    let result: Vec<Level> = []
+    for r in ordered {
+        let level: u64 = 0
+        for parent in r.depends_on {
+            let above = depth(result, parent) + 1
+            if above > level { level = above }
+        }
+        result.push(Level { id: r.id.clone(), depth: level })
+    }
+    result
+}
+
+priv fn batch_size(steps: [Operation], start: u64, width: u64, forward: [Level], backward: [Level]) -> u64 {
+    let first = steps[start]
+    if width == 1 || first.action is .ReplaceOld | .Refresh | .Retain { return 1 }
+    if start > 0 && steps[start - 1].action is .ReplaceOld { return 1 }
+    let deleting = first.action is .Delete
+    let count: u64 = 1
+    while count < width && start + count < steps.len() {
+        let next = steps[start + count]
+        if deleting {
+            if !(next.action is .Delete) || depth(backward, next.resource.id) != depth(backward, first.resource.id) { break }
+        } else {
+            if !(next.action is .Apply) || depth(forward, next.resource.id) != depth(forward, first.resource.id) { break }
+        }
+        count += 1
+    }
+    count
+}
+
+priv fn finish_one(run: Run, step: Operation, mut progress: Progress) needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
+    let result = execute_one(step)?
+    record(run, mut progress, result) catch {
+        Error { message, .. } => fail Error { kind: .Recovery, message },
+        std.sys.IoError => fail Error { kind: .Recovery, message: "failed to checkpoint completed mutation" },
+    }
+}
+
+priv fn execute_steps(run: Run, steps: [Operation], desired: [Resource], current: [Resource], width: u64) -> Progress needs { Client, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Error } {
+    let forward: Vec<Level> = if width > 1 { levels(desired) } else { [] }
+    let backward: Vec<Level> = if width > 1 { levels(current) } else { [] }
+    let progress = Progress { working: current.to_vec() }
+    let start: u64 = 0
+    while start < steps.len() {
+        if start > 0 { verify_sources(run.backend, run.stack, desired)? }
+        verify_lock(run.backend, run.stack, run.lock)?
+        let count = batch_size(steps, start, width, forward, backward)
+        if count == 1 {
+            finish_one(run, steps[start], mut progress)?
+        } else {
+            let shared = std.sync.Mutex.new(move progress)
+            let failures: Vec<Option<Error>> = std.tasks.for_n_bounded(count, count) { index =>
+                try {
+                    let result = execute_one(steps[start + index])?
+                    shared.with { mut state => record(run, mut state, result)? }
+                    .None
+                } catch {
+                    Error { kind, message } => .Some(Error { kind, message }),
+                    std.sys.IoError => .Some(Error { kind: .Recovery, message: "checkpoint write failed" }),
+                }
+            }
+            progress = std.sync.Mutex.into_inner(move shared)
+            let failed: Option<Error> = .None
+            for failure in failures {
+                if failure is .Some(error) {
+                    if error.kind is .Recovery { fail error.clone() }
+                    failed = .Some(error.clone())
+                }
+            }
+            if failed is .Some(error) { fail error }
+        }
+        start += count
+    }
+    progress
+}

@@ -17,18 +17,17 @@ append-only, content-addressed history.
 | **engine** | The schema-agnostic reconciler (`fusion`) | one frozen binary | shipped separately |
 | **plugin** | A binary per resource kind that does the real work | installed globally | one binary per resource |
 
-They meet only through **JSON on stdio / argv** — there is no shared code and no
-in-memory coupling. The config is authored, the engine is downloaded, the plugin is
-installed. This separation is the whole point.
+Config, CLI and plugins remain separate processes. Blood config programs and
+the CLI share the `fusion` declaration types in `core/`. Other languages can
+emit the same JSON without linking the SDK. The engine alone owns state.
 
 ---
 
 ## 2. The resource model
 
-Resources are declared in the `model/` package of the
-[`fusion-provider-aws`](https://github.com/jrosco/fusion-provider-aws) workspace. To add a
-resource kind, add a variant to `Resource`; the engine and the diff pipeline pick it up
-automatically.
+`fusion.Resource` wraps the provider-specific payload with identity, provider,
+dependencies and lifecycle. The AWS model below illustrates a provider payload,
+not a generic Fusion resource. Provider authors own its schema and validation.
 
 ```blood
 pub enum Resource {
@@ -57,14 +56,10 @@ validates them. A `role/<name>` value in `aws_principal` (and `{account}` anywhe
 resolved to a real ARN by the provider at apply time. Beyond `Bucket`, the AWS schema
 adds `IamRole { name, assume_role_policy, policy, path }`.
 
-Every resource must derive three functions (the model package provides these; a new
-variant adds one `match` arm each):
-
-| Function | Meaning | Contract |
-|---|---|---|
-| `id(r) -> str` | stable identity, unique within a stack | `"<kind>:<key>"`, e.g. `"bucket:my-bucket"` |
-| `provider(r) -> str` | which plugin manages it | maps to a plugin `name` in the manifest |
-| `stamp(r) -> Stamped` | the wire record | `{ id, provider, config }` |
+A provider model should supply a stable logical ID (e.g. `bucket:my-bucket`)
+and plugin name (e.g. `aws/s3`). Pass these, a typed payload and `fusion.Options`
+to `fusion.resource`. Existing AWS `model.stamp` helpers produce compatible JSON
+but are not the shared SDK types.
 
 The engine **diffs on `id` alone** and **routes on `provider` alone** — it never knows
 what a "bucket" is.
@@ -73,7 +68,10 @@ what a "bucket" is.
 
 ## 3. The wire format
 
-`stamp()` produces `Stamped`, the only record the config emits and the engine carries:
+`fusion.Resource` is the public declaration. The engine converts it to a private
+record after decoding it. Unknown stack, resource, lifecycle and `StackOutput`
+fields fail validation. Do not emit `protocol`, `outputs` or `sources`, even with
+empty values. Provider-specific keys inside the opaque payload are unaffected.
 
 ```json
 { "id": "bucket:my-bucket", "provider": "aws/s3", "config": "{ … }" }
@@ -131,27 +129,28 @@ transitive pins fail closed. Reconcile upstream stacks first. `sources`,
 
 ## 4. Config contract
 
-A config is a Blood program in your app repo. Its entire job is to print a JSON array of
-`{name, resources: [Stamped, ...]}` stack records to stdout; the engine reads that stdout.
+A config emits an array of `fusion.Stack` records. The shared SDK builds and
+serializes the manifest. In this example `model.Resource` is the AWS payload,
+not the engine declaration. Depend on the AWS model and the `fusion` SDK.
 
 ```blood
 namespace config
 
-fn stack() -> Vec<model.Stamped> {
-    [
-        model.stamp(model.Resource.Bucket {
-            name: "my-bucket",
-            reg: "ap-southeast-2",
-            versioning: Option.Some("Enabled"),
-            tags: Option.Some([model.Tag { key: "env", value: "prod" }]),
-        }),
-    ]
-}
-
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    model.run([model.stack("dev", stack())])
+    let bucket = model.Resource.Bucket { name: "my-bucket", reg: "ap-southeast-2" }
+    let item = fusion.resource("bucket:my-bucket", "aws/s3", bucket, fusion.Options {
+        lifecycle: fusion.Lifecycle { prevent_destroy: true },
+    })
+    fusion.run([fusion.stack("dev", [item])])
 }
 ```
+
+For a field that can accept either a literal string or a reference, declare it
+as `fusion.Input`. Use `fusion.literal("text")` or
+`fusion.output_ref(fusion.StackOutput { stack: "network", resource: "api", output: "url" })`.
+A literal serializes as an ordinary string; a reference uses the single-key
+object described in §3. Plain `str` fields do not accept an `Input`. See the
+[compiled test consumer](tests/sdk/main.blood) for nested fields and dependencies.
 
 Build it and hand it to the engine:
 
@@ -166,7 +165,7 @@ fusion plan ./fusion-config
    stdout (logs go to stderr).
 2. Config is the **source of truth**. The engine never mutates it; it only reverses the
    cloud to match it. State is a *record of what it did*, not a second source of truth.
-3. Use `model.run([model.stack("dev", stack())])` for `main` — it handles encode/write/exit-code.
+3. Use `fusion.run([fusion.stack("dev", resources)])` for `main` — it handles encode/write/exit-code.
 
 ---
 

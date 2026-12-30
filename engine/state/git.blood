@@ -1,0 +1,134 @@
+namespace fusion_engine
+
+// All ref mutations compare the previously observed object id. No shared
+// FETCH_HEAD, index, lock ref or temporary pathname in the local checkout.
+priv fn run_tool(bin: str, args: [str]) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(bin)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail Error { kind: .Sync, message: "$bin ${args[0]} failed: ${output.stderr}" },
+        std.sys.IoError => fail Error { kind: .Sync, message: "cannot execute $bin" },
+    }
+    result.stdout.trim()
+}
+
+priv fn git(args: [str]) -> str needs { std.sys.Process } fails { Error } {
+    run_tool("git", args)?
+}
+
+priv fn git_read_blob(hash: str) -> str needs { std.sys.Process } fails { Error } {
+    git(["cat-file", "blob", hash.clone()])?
+}
+
+priv fn temporary(template: str) -> str needs { std.sys.Process } fails { Error } {
+    run_tool("mktemp", [template.clone()])?
+}
+
+priv fn clean_temp(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError => return }
+}
+
+priv fn git_write_blob(content: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    let tmp = temporary("/tmp/fusion-blob.XXXXXXXXXXXX")?
+    defer clean_temp(tmp)
+    std.sys.write_text(tmp, content)?
+    git(["hash-object", "-w", tmp.clone()])?
+}
+
+priv fn git_blob_exists(hash: str) -> bool needs { std.sys.Process } fails { Error } {
+    let _ = git(["cat-file", "-e", hash.clone()])?
+    true
+}
+
+priv fn local_tip(ref: str) -> str needs { std.sys.Process } fails { Error } {
+    let refs = git(["for-each-ref", "--format=%(objectname) %(refname)", ref.clone()])?
+    for line in std.text.split(refs, "\n") {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() == 2 && fields[1] == ref { return fields[0].clone() }
+    }
+    ""
+}
+
+priv fn remote_tip(ref: str) -> str needs { std.sys.Process } fails { Error } {
+    let _ = git(["remote", "get-url", "origin"])?
+    let refs = git(["ls-remote", "--refs", "origin", ref.clone()])?
+    if refs.is_empty() { return "" }
+    let fields = std.text.split_whitespace(refs)
+    if fields.len() != 2 || fields[1] != ref { fail Error { kind: .Sync, message: "ambiguous remote ref $ref" } }
+    fields[0].clone()
+}
+
+priv fn git_read_head(stack: str) -> str needs { std.sys.Process } fails { Error } {
+    let tip = local_tip("refs/fusion/$stack")?
+    if tip.is_empty() { return "" }
+    git(["rev-parse", "--verify", "${tip}:snapshot.json"])?
+}
+
+priv struct CommitEntry {
+    blob: str,
+    name: str,
+    message: str,
+}
+
+priv fn commit_blob(entry: CommitEntry, parent: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    let tmp = temporary("/tmp/fusion-tree.XXXXXXXXXXXX")?
+    defer clean_temp(tmp)
+    std.sys.write_text(tmp, "100644 blob ${entry.blob}\t${entry.name}\n")?
+    let tree = run_tool("sh", ["-c", "git mktree < $tmp"])?
+    let args: Vec<str> = ["-c", "user.name=fusion", "-c", "user.email=fusion@localhost", "commit-tree", tree, "-m", entry.message.clone()]
+    if !parent.is_empty() {
+        args.push("-p")
+        args.push(parent.clone())
+    }
+    git(args)?
+}
+
+priv fn git_write_head(stack: str, hash: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    let ref = "refs/fusion/$stack"
+    let parent = local_tip(ref)?
+    let tip = commit_blob(CommitEntry { blob: hash.clone(), name: "snapshot.json", message: "fusion snapshot $stack" }, parent)?
+    let _ = git(["update-ref", ref, tip, parent])?
+}
+
+priv fn git_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, Error } {
+    let ref = "refs/fusion-locks/$stack"
+    let _ = git(["remote", "get-url", "origin"])?
+    let host = std.sys.Env.var("HOSTNAME") ?? "unknown"
+    let nonce = temporary("/tmp/fusion-lock.XXXXXXXXXXXX")?
+    defer clean_temp(nonce)
+    let blob = git_write_blob("$host $nonce")?
+    let token = commit_blob(CommitEntry { blob, name: "lock.txt", message: "fusion lock $stack" }, "")?
+    let _ = git(["push", "--force-with-lease=$ref:", "origin", "${token}:$ref"]) catch {
+        Error { message, .. } => fail Error { kind: .Lock, message: "cannot lock $stack: $message" },
+    }
+    token
+}
+
+priv fn git_unlock(stack: str, token: str) needs { std.sys.Process } fails { Error } {
+    let ref = "refs/fusion-locks/$stack"
+    let _ = git(["push", "--force-with-lease=$ref:$token", "origin", ":$ref"])?
+}
+
+priv fn git_pull(stack: str) needs { std.sys.Process } fails { Error } {
+    let ref = "refs/fusion/$stack"
+    let old = local_tip(ref)?
+    let tip = remote_tip(ref)?
+    if tip == old { return }
+    if tip.is_empty() { fail Error { kind: .Sync, message: "unpublished local state $ref at $old; recover before retry" } }
+    let _ = git(["fetch", "--no-write-fetch-head", "--no-tags", "origin", ref.clone()])?
+    if !old.is_empty() {
+        let _ = git(["merge-base", "--is-ancestor", old.clone(), tip.clone()]) catch {
+            Error => fail Error { kind: .Sync, message: "divergent or unpublished state $ref at $old; recover before retry" },
+        }
+    }
+    let _ = git(["update-ref", ref, tip, old])?
+}
+
+priv fn git_push(stack: str) needs { std.sys.Process } fails { Error } {
+    let ref = "refs/fusion/$stack"
+    let tip = local_tip(ref)?
+    let parent = git(["log", "-1", "--format=%P", tip.clone()])?
+    let _ = git(["push", "--force-with-lease=$ref:$parent", "origin", "${tip}:$ref"]) catch {
+        Error { message, .. } => fail Error { kind: .Sync, message: "unpublished state $ref at $tip. Stop and recover: $message" },
+    }
+}

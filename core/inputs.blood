@@ -1,0 +1,32 @@
+namespace fusion
+
+/// Reference to a public output of an already deployed stack.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct StackOutput {
+    stack: str,
+    resource: str,
+    output: str,
+}
+
+@derive(std.Json)
+priv struct Reference {
+    @std.Json(rename: "StackOutput")
+    source: StackOutput,
+}
+
+/// A string-valued provider input. Use literal or output_ref to construct it.
+@derive(std.Json, Eq)
+@std.Json(transparent)
+pub struct Input {
+    @std.Json(raw)
+    priv encoded: str,
+}
+
+pub fn literal(value: str) -> Input {
+    Input { encoded: std.json.encode(value) }
+}
+
+pub fn output_ref(source: StackOutput) -> Input {
+    Input { encoded: std.json.encode(Reference { source: source.clone() }) }
+}

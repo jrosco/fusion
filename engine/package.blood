@@ -1,0 +1,8 @@
+Package {
+    name: "fusion_engine"
+    version: "0.1.0"
+    entry: "fusion_engine.main"
+    deps: [
+        Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }
+    ]
+}

@@ -1,0 +1,27 @@
+namespace fusion_engine
+
+test "dependencies precede dependents and missing dependencies are rejected" {
+    let a = Resource { id: "a", provider: "aws", config: "{}" }
+    let b = Resource { id: "b", provider: "aws", config: "{}", depends_on: ["a"] }
+    let ordered = order_resources([b, a])?
+    assert ordered[0].id == "a"
+    assert ordered[1].id == "b"
+
+    let c = Resource { id: "c", provider: "aws", config: "{}", depends_on: ["missing"] }
+    let failed = try {
+        order_resources([c])?
+        false
+    } catch {
+        Error => true,
+    }
+    assert failed
+}
+
+test "destroy visits dependents first" {
+    let role = Resource { id: "role:app", provider: "aws", config: "{}" }
+    let bucket = Resource { id: "bucket:b", provider: "aws", config: "{}", depends_on: ["role:app"] }
+    let ordered = order_resources([bucket, role])?
+    ordered.reverse()
+    assert ordered[0].id == "bucket:b"
+    assert ordered[1].id == "role:app"
+}

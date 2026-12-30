@@ -1,0 +1,71 @@
+namespace fusion
+
+/// These rules govern the resource, never objects stored inside it.
+@derive(std.Json, Eq, Show, Copy)
+@std.Json(deny_unknown_fields)
+pub struct Lifecycle {
+    prevent_destroy: bool = false,
+    retain_on_delete: bool = false,
+}
+
+pub fn valid_lifecycle(rules: Lifecycle) -> bool {
+    !(rules.prevent_destroy && rules.retain_on_delete)
+}
+
+/// Options compose independently of the provider resource type.
+@derive(Eq)
+pub struct Options {
+    depends_on: Vec<str> = [],
+    lifecycle: Lifecycle = Lifecycle {},
+}
+
+/// Public wire declaration. Runtime state belongs only to the engine.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Resource {
+    id: str,
+    provider: str,
+    config: str,
+    depends_on: Vec<str> = [],
+    lifecycle: Lifecycle = Lifecycle {},
+}
+
+/// Encode a typed provider payload once. Options stay outside the payload.
+pub fn resource<T: std.Json>(id: str, provider: str, config: T, options: Options) -> Resource {
+    Resource {
+        id: id.clone(), provider: provider.clone(), config: std.json.encode(config),
+        depends_on: options.depends_on.clone(), lifecycle: options.lifecycle,
+    }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Stack {
+    name: str,
+    resources: Vec<Resource>,
+}
+
+pub fn stack(move name: str, move resources: Vec<Resource>) -> Stack {
+    Stack { name, resources }
+}
+
+// The engine independently validates dependency graphs and stored guards.
+priv fn valid(stacks: [Stack]) -> bool {
+    for env in stacks {
+        if env.name.is_empty() { return false }
+        for item in env.resources {
+            if item.id.is_empty() || item.provider.is_empty() || !valid_lifecycle(item.lifecycle) { return false }
+        }
+    }
+    true
+}
+
+/// Emit exactly one manifest. No provider, filesystem or network access.
+pub fn run(stacks: [Stack]) -> u8 needs { std.sys.Stdio } {
+    if !valid(stacks) {
+        std.sys.Stdio.eprintln("fusion: invalid stack, resource identity or conflicting lifecycle guards")
+        return 1
+    }
+    std.sys.Stdio.write_out(std.json.encode(stacks.to_vec())) catch { std.sys.IoError => return 2 }
+    0
+}

@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A implemented on `refactor/phase-6a`, pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,7 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**6A pending review; 6B–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A merged; 6B pending review; 6C–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 
@@ -1513,11 +1513,15 @@ Normal operations still require schema 3. See [state upgrade guidance](STATE.md#
 
 ### 6B — Share configuration models (`fusion`)
 
-- [ ] Convert to a Blood workspace. Verify independent package imports and CLI builds; update build instructions, lint entry points and `AGENTS.md`.
-- [ ] Define `Resource`, `Options`, `Lifecycle`, `Stack`, stack construction and manifest emission in core. Keep provider payloads opaque. A config program must not need the engine or a cloud client to compile.
-- [ ] Compose `depends_on` with either `prevent_destroy` or `retain_on_delete`. Reject both guards together. The engine must enforce persisted protection on removal, replacement and rollback; clearing it requires a separate `apply --allow-unprotect`.
-- [ ] Decode the shared declarations in the engine. Keep snapshots, source pins, observed outputs, protocol selections and execution plans internal, not writable by configuration.
-- [ ] Define typed `StackOutput` references. Test literal and referenced inputs, including nested fields, missing outputs, cycles and stale source revisions.
+- [x] Convert to a Blood workspace. Verify independent package imports and CLI builds; update build instructions, lint entry points and `AGENTS.md`.
+- [x] Define `Resource`, `Options`, `Lifecycle`, `Stack`, stack construction and manifest emission in core. Keep provider payloads opaque. A config program must not need the engine or a cloud client to compile.
+- [x] Compose `depends_on` with either `prevent_destroy` or `retain_on_delete`. Reject both guards together. The engine must enforce persisted protection on removal, replacement and rollback; clearing it requires a separate `apply --allow-unprotect`.
+- [x] Decode the shared declarations in the engine. Keep snapshots, source pins, observed outputs, protocol selections and execution plans internal, not writable by configuration.
+- [x] Define typed `StackOutput` references. Test literal and referenced inputs, including nested fields, missing outputs, cycles and stale source revisions.
+
+The [`fusion` SDK](core/) and [standalone consumer](tests/sdk/main.blood) share
+only the manifest contract with the engine. Build the CLI with `blood build
+fusion_engine.main -o ./fusion`. AWS and application migrations remain separate.
 
 ### 6C — Share provider protocol types (`fusion`)
 

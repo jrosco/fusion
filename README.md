@@ -129,29 +129,57 @@ The adapter reads `./config` in the app directory, or the executable set in
 `FUSION_AWS_CONFIG`. It preserves explicit edges and adds legacy role references.
 Review the plan before applying. This does not change the provider protocol.
 
+## Configuration SDK
+
+Use the `fusion` package in `core/` from an application or provider model.
+It only needs standard I/O for `fusion.run`; it does not import the engine or a
+cloud client. For a local workspace with `core/` and a sibling application,
+add this dependency to the application’s `package.blood`:
+
+```blood
+Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }
+```
+
+For a Git dependency, select `path: "core"` at a revision containing the SDK.
+Use `fusion.resource(id, provider, typed_payload, options)` with a provider
+payload that implements `std.Json`. For example, an application can protect a
+resource and declare a dependency in the same call:
+
+```blood
+fusion.resource("app", "mock", data, fusion.Options {
+    depends_on: ["peer"],
+    lifecycle: fusion.Lifecycle { prevent_destroy: true },
+})
+```
+
+Use `fusion.Options {}` for default behaviour. `retain_on_delete` is an
+alternative to protection, not an additional flag. See the [complete offline
+example](tests/sdk/main.blood) and [manifest contract](PROTOCOL.md#4-config-contract).
+The fixture uses a mock provider. AWS model helpers are still separate; their
+migration to the SDK is planned in Phase 6D.
+
 ## Source layout
 
-Fusion is one Blood package. Run build and test commands from the repository
-root. The directories group files in `namespace fusion`; they are not separate
-packages and need no additional manifests.
+Run commands from the workspace root. The CLI binary is still named `fusion`.
 
 | Location | Contents |
 | --- | --- |
-| Root | `package.blood`, `main.blood`, `model.blood` and `errors.blood` |
-| `cli/` | Arguments, configuration, output rendering and state inspection |
-| `engine/` | Dependency ordering, diffs, planning and execution |
-| `state/` | Backend dispatch, file and Git persistence, locking |
-| `provider/` | Provider client and plugin registry |
-| `tests/` | Offline integration suite |
+| `core/` | Public `fusion` SDK: declarations, inputs and manifest emission |
+| `engine/` | `fusion_engine` entry point, internal resources, snapshots and errors |
+| `engine/cli/` | Arguments, config decoding and rendering |
+| `engine/execution/` | Dependencies, references, planning and execution |
+| `engine/state/` | File and Git persistence, locking and migrations |
+| `engine/provider/` | Provider client and plugin registry |
+| `tests/` | Offline integration suite and isolated SDK consumer |
 | `tools/` | Optional configuration adapters |
 
-Place Blood tests beside the code they exercise, e.g. `engine/graph_tests.blood`
-next to `engine/graph.blood`. Run `blood test --list` to check discovery.
+Place Blood tests beside the code they exercise. Run `blood test --list` to check discovery.
 
 ## Offline verification (Ubuntu / WSL)
 
 ```sh
-blood check && blood lint && blood test
+blood check && blood test
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref
 python3 tests/offline.py
 ```
 
@@ -162,7 +190,7 @@ is required. See [the review tracker](REVIEW-GPT-6.3-astra.md) for scope.
 ## Building
 
 ```console
-blood build fusion.main -o ./fusion
+blood build fusion_engine.main -o ./fusion
 ```
 
 Written in [Blood](https://github.com/anomalyco/blood). Providers live in separate repos,
