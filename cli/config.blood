@@ -26,6 +26,21 @@ priv fn read_engine_config() -> Config needs { std.sys.Fs } fails { Error } {
 priv fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, Error } {
     let out = std.sys.Process.run(std.sys.command(config_bin))?
     let stacks: Vec<Stack> = std.json.decode(out.stdout)?
+    // The derived decoder skips unknown fields. Typos in protection rules must fail closed.
+    for item in list_items(std.json.Value.parse(out.stdout)?) {
+        let resources = item.get("resources") catch { std.NotFound => fail Error { kind: .Validation, message: "missing resources" } }
+        for record in list_items(resources) {
+            for field in object_entries(record.clone()) {
+                if field.key == "lifecycle" {
+                    for rule in object_entries(field.value.clone()) {
+                        if rule.key != "prevent_destroy" && rule.key != "retain_on_delete" {
+                            fail Error { kind: .Validation, message: "unknown lifecycle rule: ${rule.key}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let seen: Vec<str> = []
     for s in stacks {
         if s.name.is_empty() { fail Error { kind: .Validation, message: "empty stack name" } }
@@ -33,8 +48,8 @@ priv fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fai
             if s.name == name { fail Error { kind: .Validation, message: "duplicate stack: $name" } }
         }
         for resource in s.resources {
-            if resource.protocol != 1 || resource.outputs.len() > 0 {
-                fail Error { kind: .Validation, message: "provider protocol and outputs are state-only" }
+            if resource.protocol != 1 || resource.outputs.len() > 0 || resource.sources.len() > 0 {
+                fail Error { kind: .Validation, message: "provider protocol, outputs and sources are state-only" }
             }
         }
         seen.push(s.name.clone())

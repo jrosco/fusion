@@ -7,6 +7,19 @@ priv struct Attribute {
     value: str,
 }
 
+@derive(std.Json, Eq, Show)
+priv struct SourcePin {
+    stack: str,
+    head: str,
+}
+
+// Engine lifecycle metadata belongs to the stamp, never the provider payload.
+@derive(std.Json, Eq, Show, Copy)
+priv struct Lifecycle {
+    prevent_destroy: bool = false,
+    retain_on_delete: bool = false,
+}
+
 // The ENGINE — schema-agnostic. A resource is opaque {id, provider, config}; the engine
 // diffs on id, routes by provider, and shells out to provider binaries over the JSON
 // protocol. It knows nothing about what a "bucket" is, and has no dependencies.
@@ -17,6 +30,8 @@ priv struct Resource {
     provider: str,
     config: str,
     depends_on: Vec<str> = [],
+    lifecycle: Lifecycle = Lifecycle {},
+    sources: Vec<SourcePin> = [],
     protocol: u64 = 1,
     outputs: Vec<Attribute> = [],
 }

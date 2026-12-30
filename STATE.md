@@ -101,8 +101,10 @@ on a reachable origin are different from network or authentication errors.
 
 ## Provider state and recovery locks
 
-Schema 1 snapshots remain readable. A stack containing any v2 resource uses
-schema 2. Each such resource stores `protocol: 2` and `outputs`, an array of
+A snapshot with active lifecycle guards or cross-stack pins uses **schema 3**.
+Otherwise v2 resources require schema 2, and v1-only stacks use schema 1.
+All three are readable by this engine. Each v2 resource stores `protocol: 2`
+and `outputs`, an array of
 public name/value strings. These are state fields, not config inputs. Avoid
 running older engines on a migrated stack. An ordinary v1 install cannot manage
 an existing v2 resource. Restore a compatible provider instead of editing state.
@@ -117,6 +119,31 @@ On a mutation timeout, malformed v2 mutation response or invalid generated
 outputs, Fusion reports a recovery error and retains the lock. The provider may
 already have changed infrastructure. Inspect the real resource and the last
 published snapshot before releasing the lock. Do not blindly replay a mutation.
+
+## Lifecycle, references and parallel execution
+
+Back up state before adopting schema 3. Older engines cannot enforce these
+rules. The `lifecycle` record is attached to the logical ID, not copied into
+provider arguments. In particular, removal from a manifest is not permission
+to delete a protected resource. A retained resource is no longer tracked after
+removal; retaining it does not automatically retain its dependencies.
+
+`sources` records the stack and snapshot ID for each direct `StackOutput`
+producer. Stored configuration contains the resolved public values. Apply checks
+source heads after confirmation and before subsequent waves. Reconcile the
+producer first when an upstream reference is stale. Rollback to a snapshot with
+stale pins is refused. These checks do not lock producers or create a distributed
+transaction: changes during a provider call are still possible. Plan again if
+another stack changes. Consumers do not prevent destruction of producers.
+
+`--parallelism N` limits concurrency, not operation order in logs. The default
+is serial. The executor groups adjacent independent operations of equal graph
+depth, including unchanged nodes in depth calculation. Creation and deletion
+use separate graphs. Replacement, refresh-only steps and retention are barriers.
+A single writer serializes checkpoint publication. A failed provider stops later
+waves; all outstanding operations in its wave finish, and successful peers are
+recorded. If checkpointing fails, the recovery lock remains; inspect every
+in-flight resource, not just the last diagnostic, before recovery.
 
 ## Checkpoints and recovery
 

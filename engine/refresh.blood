@@ -24,7 +24,7 @@ priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> Executi
         let refreshed = Resource { outputs, ..resource }
         if tracked != .Some(refreshed.clone()) {
             preview.push("~ refresh $label (state only)\n")
-            steps.push(Operation { resource: refreshed, action: .Refresh })
+            steps.push(Operation { resource: refreshed, action: .Refresh, adopting: importing })
         }
     } else if exists && action == "replace" && !importing {
         let before = previous ?? ""
@@ -37,9 +37,9 @@ priv fn plan_observed(requested: Resource, tracked: Option<Resource>) -> Executi
         let before = previous ?? ""
         if tracked is .Some(old) && old.config == resource.config { preview.push("! drift $label\n") }
         preview.push("~ $label\n${diff_config(before, resource.config)}")
-        steps.push(Operation { resource, action: .Apply { previous } })
+        steps.push(Operation { resource, action: .Apply { previous }, adopting: importing })
     } else {
         fail Error { kind: .Provider, message: "invalid plan action '$action' for $label (exists=$exists)" }
     }
-    ExecutionPlan { steps, preview, importing }
+    ExecutionPlan { steps, preview, importing, observations: [sha256_hex(std.json.encode(observed))] }
 }

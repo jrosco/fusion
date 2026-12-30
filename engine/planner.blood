@@ -1,25 +1,36 @@
 namespace fusion
 
+@derive(std.Json)
 priv enum Action {
     Apply { previous: Option<str> },
     Delete,
+    Retain,
     ReplaceOld,
     Refresh,
 }
 
+@derive(std.Json)
 priv struct Operation {
     resource: Resource,
     action: Action,
+    adopting: bool = false,
 }
 
 priv struct ExecutionPlan {
     steps: Vec<Operation>,
     preview: str,
     importing: bool,
+    observations: Vec<str> = [],
+}
+
+priv fn removes_guard(old: Resource, desired: Resource) -> bool {
+    (old.lifecycle.prevent_destroy && !desired.lifecycle.prevent_destroy) ||
+        (old.lifecycle.retain_on_delete && !desired.lifecycle.retain_on_delete)
 }
 
 // Only observed resources can supply a previous config for a differential update.
 priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs { Client } fails { Error } {
+    let observations: Vec<str> = []
     let steps: Vec<Operation> = []
     let preview = ""
     let importing = false
@@ -28,13 +39,21 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         if tracked is .Some(existing) {
             if existing.provider != r.provider { fail Error { kind: .Validation, message: "provider change for ${r.id} requires explicit migration" } }
         }
+        if tracked is .Some(old) {
+            if removes_guard(old, r) { preview.push("! remove lifecycle protection: ${r.id}\n") }
+            else if old.lifecycle != r.lifecycle { preview.push("~ lifecycle: ${r.id}\n") }
+        }
         let lookup = tracked ?? r.clone()
         let info = metadata(lookup)?
         if info.protocol < r.protocol { fail Error { kind: .Provider, message: "cannot downgrade ${r.id}" } }
         if info.protocol == 2 {
             let change = plan_observed(r, tracked)?
+            for digest in change.observations { observations.push(digest.clone()) }
             for step in change.steps {
                 if step.action is .ReplaceOld {
+                    if lookup.lifecycle != (Lifecycle {}) || r.lifecycle != (Lifecycle {}) {
+                        fail Error { kind: .Validation, message: "lifecycle rule blocks replacement of ${r.id}" }
+                    }
                     for dependent in current {
                         for dependency in dependent.depends_on {
                             if dependency == r.id {
@@ -50,11 +69,13 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
             continue
         }
         let previous: Option<str> = .None
+        let adopting = false
         let needed = true
         match tracked {
             .None => {
                 if provider_exists(r)? {
                     importing = true
+                    adopting = true
                     preview.push("! import ")
                 } else { preview.push("+ ") }
                 preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
@@ -62,19 +83,31 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
             .Some(old) => {
                 if !provider_exists(old)? {
                     preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
+                } else if old.config == r.config && old != r {
+                    steps.push(Operation { resource: r.clone(), action: .Refresh })
+                    preview.push("~ refresh ${r.provider}:${r.id} (state only)\n")
+                    needed = false
                 } else if old != r {
                     previous = .Some(old.config.clone())
                     preview.push("~ ${r.provider}:${r.id}\n${diff_config(old.config, r.config)}")
                 } else { needed = false }
             },
         }
-        if needed { steps.push(Operation { resource: r.clone(), action: .Apply { previous } }) }
+        if needed { steps.push(Operation { resource: r.clone(), action: .Apply { previous }, adopting }) }
     }
     let index = current.len()
     while index > 0 {
         index -= 1
         let r = current[index]
         if find_by_id(desired, r.id) is .None {
+            if r.lifecycle.prevent_destroy {
+                fail Error { kind: .Validation, message: "prevent_destroy blocks removal of ${r.id}" }
+            }
+            if r.lifecycle.retain_on_delete {
+                steps.push(Operation { resource: r.clone(), action: .Retain })
+                preview.push("- retain ${r.provider}:${r.id} (forget from state only)\n")
+                continue
+            }
             preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
             let info = metadata(r)?
             let removed = Resource { protocol: info.protocol, ..r.clone() }
@@ -82,5 +115,5 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
         }
     }
     if steps.len() == 0 { preview.push("no changes — state matches config\n") }
-    ExecutionPlan { steps, preview, importing }
+    ExecutionPlan { steps, preview, importing, observations }
 }

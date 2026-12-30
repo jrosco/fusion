@@ -21,14 +21,39 @@ priv fn confirm(prompt: str) -> bool needs { std.sys.Stdio } {
 priv struct Options {
     args: Vec<str>,
     backend: Option<str>,
+    unprotect: bool,
+    json: bool,
+    plan_file: Option<str>,
+    parallelism: u64,
 }
 
 priv fn parse_options(raw: [str]) -> Options fails { Error } {
+    let plan_file: Option<str> = .None
+    let parallelism: Option<u64> = .None
+    let json = false
+    let unprotect = false
     let args: Vec<str> = []
     let backend: Option<str> = .None
     let i: u64 = 0
     while i < raw.len() {
-        if raw[i] == "--state-backend" {
+        if raw[i] == "--parallelism" && (raw[0] == "apply" || raw[0] == "destroy" || raw[0] == "rollback") {
+            i += 1
+            let invalid = Error { kind: .Validation, message: "expected one --parallelism value from 1 to 32" }
+            if parallelism is .Some || i >= raw.len() { fail invalid }
+            let width = std.text.parse_u64(raw[i]) catch { std.Malformed | std.Overflow => fail invalid }
+            if width == 0 || width > 32 { fail invalid }
+            parallelism = .Some(width)
+        } else if (raw[i] == "--out" && raw[0] == "plan") || (raw[i] == "--plan" && raw[0] == "apply") {
+            i += 1
+            if plan_file is .Some || i >= raw.len() || raw[i].is_empty() || raw[i].starts_with("-") {
+                fail Error { kind: .Validation, message: "expected one plan file path" }
+            }
+            plan_file = .Some(raw[i].clone())
+        } else if raw[i] == "--json" && raw[0] == "plan" && !json {
+            json = true
+        } else if raw[i] == "--allow-unprotect" && raw[0] == "apply" {
+            unprotect = true
+        } else if raw[i] == "--state-backend" {
             i += 1
             if backend is .Some || i >= raw.len() || (raw[i] != "file" && raw[i] != "git") {
                 fail Error { kind: .Validation, message: "expected one --state-backend file|git" }
@@ -47,7 +72,7 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
         }
         i += 1
     }
-    Options { args, backend }
+    Options { args, backend, unprotect, json, plan_file, parallelism: parallelism ?? 1 }
 }
 
 priv fn has_flag(args: [str], name: str) -> bool {
@@ -84,6 +109,7 @@ priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
     u.push("  fusion init <backend>                  configure state backend (file or git); writes fusion.json\n")
+    u.push("  fusion plan show <file> [--json]       inspect a saved plan without provider calls\n")
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
@@ -95,6 +121,11 @@ priv fn usage() -> str {
     u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
+    u.push("  --parallelism N    independent operations per batch (1–32; default 1)\n")
+    u.push("  --out FILE         save a local plan (plan only; expires after 24h)\n")
+    u.push("  --plan FILE        require this exact plan during apply\n")
+    u.push("  --json             emit a versioned plan report without resource values\n")
+    u.push("  --allow-unprotect  explicitly clear stored lifecycle guards during apply\n")
     u.push("  --allow-replace    permit planned destroy-then-create replacements\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
     u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
@@ -104,7 +135,7 @@ priv fn usage() -> str {
     u
 }
 
-priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
         let options = parse_options(std.os.args())?
         let args = options.args.clone()
@@ -112,6 +143,8 @@ priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs,
         let selected = options.backend ?? config.backend.clone()
         let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
         let approval = Approval {
+            unprotect: options.unprotect,
+            parallelism: options.parallelism,
             auto_apply: has_flag(args, "--auto-apply"),
             allow_replace: has_flag(args, "--allow-replace"),
             auto_import: has_flag(args, "--auto-import"),
@@ -125,7 +158,15 @@ priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs,
             let backend_name = options.backend ?? (stack_of(args) ?? "")
             std.sys.Stdio.write_out(init_run(backend_name)?)?
             0
+        } else if args[0] == "plan" && args.len() == 3 && args[1] == "show" && options.plan_file is .None {
+            let saved = read_plan(args[2])?
+            std.sys.Stdio.write_out(describe_saved(saved, options.json))?
+            0
         } else if args[0] == "plan" || args[0] == "apply" {
+            if nth_positional(args, 2) is .Some { fail Error { kind: .Validation, message: "too many arguments" } }
+            let saved: Option<SavedPlan> = if args[0] == "apply" && options.plan_file is .Some(file) {
+                .Some(read_plan(file)?)
+            } else { .None }
             let first = stack_of(args)
             let path = match first {
                 .Some(value) => if value.contains("/") { value.clone() } else { config_of(args) },
@@ -139,10 +180,10 @@ priv fn dispatch() -> u8 needs { std.sys.Clock, Client, std.sys.Env, std.sys.Fs,
             let name = select_stack(stacks, requested)?
             let desired = find_resources(stacks, name)?
             if args[0] == "plan" {
-                std.sys.Stdio.write_out(plan_run(backend, name, desired)?)?
+                std.sys.Stdio.write_out(plan_run(backend, name, desired, options, path)?)?
                 return 0
             }
-            std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired }, approval, config.state_retention)?)?
+            std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired, saved, path }, approval, config.state_retention)?)?
             0
         } else if args[0] == "destroy" {
             let name = match stack_of(args) {

@@ -37,6 +37,13 @@ name = item['name']
 path = root / ('live-' + name)
 with (root/'calls').open('a') as log:
     print(op, name, file=log)
+if os.getenv('TRACE') and op != 'exists':
+    import time
+    with (root/'events').open('a') as events:
+        print('start',name,file=events)
+    time.sleep(0.25)
+    with (root/'events').open('a') as events:
+        print('finish',name,file=events)
 if os.getenv('FAIL') == op + ':' + name:
     sys.exit(1)
 if op == 'apply':
@@ -542,5 +549,279 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         path.write_text(json.dumps(records))
         self.apply()
         self.assertEqual(self.calls(), ['apply parent','apply child'])
+
+    def test_protection(self):
+        self.desired(dict(P,lifecycle={'prevent_destroy':True}))
+        self.apply()
+        self.desired()
+        self.assertIn('prevent_destroy',self.apply(ok=False))
+        self.cli('destroy','dev','--auto-apply',ok=False)
+        self.assertEqual(self.calls(),['apply parent'])
+        self.desired(P)
+        self.apply(ok=False)
+        self.cli('apply','dev','--auto-apply','--allow-unprotect')
+        self.assertEqual(self.calls(),['apply parent'])
+        self.cli('destroy','dev','--auto-apply')
+        self.assertEqual(self.calls()[-1],'destroy parent')
+
+    def test_protect_rollback_replace(self):
+        self.install_v2()
+        self.apply()
+        self.desired(dict(P,lifecycle={'prevent_destroy':True}))
+        self.apply()
+        self.cli('rollback','dev','--auto-apply',ok=False)
+        self.desired(dict(resource('other'),id='parent',lifecycle={'prevent_destroy':True}))
+        self.cli('apply','dev','--allow-replace','--auto-apply',ok=False)
+        self.assertNotIn('destroy',self.operations())
+
+    def test_retain(self):
+        self.desired(dict(P,lifecycle={'retain_on_delete':True}))
+        self.apply()
+        self.desired()
+        self.assertIn('retain', self.apply())
+        self.assertTrue((self.root/'live-parent').exists())
+        self.assertEqual(self.snapshot()['stack'],[])
+
+    def test_bad_lifecycle(self):
+        for rules in [{'prevent_destroy':True,'retain_on_delete':True}, {'prevent_destory':True}]:
+            self.desired(dict(P,lifecycle=rules))
+            self.apply(ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def source(self):
+        self.install_v2()
+        (self.root/'desired').write_text(json.dumps([dict(name='network',resources=[P])]))
+        self.cli('apply','network','--auto-apply',UID_VALUE='test-output')
+
+    def consumer(self, stack='network', key='uid'):
+        ref = {'StackOutput':dict(stack=stack,resource='parent',output=key)}
+        value = dict(name='app', version=1, settings=[dict(endpoint=ref)])
+        self.desired(dict(resource('app'),config=json.dumps({'Item':value})))
+
+    def test_cross_stack(self):
+        self.source()
+        self.consumer()
+        self.apply()
+        value = json.loads((self.root/'object-app').read_text())['Item']
+        self.assertEqual(value['settings'][0]['endpoint'],'test-output')
+        self.assertIn('no changes',self.apply())
+        self.cli('refresh','network','--auto-apply',UID_VALUE='new-output')
+        self.apply()
+        self.assertIn('new-output',(self.root/'object-app').read_text())
+
+    def test_missing_reference(self):
+        self.source()
+        for name,key in [('network','absent'),('unknown','uid'),('dev','uid')]:
+            self.consumer(name,key)
+            self.apply(ok=False)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_reference_cycle(self):
+        self.source()
+        self.consumer()
+        self.apply()
+        data = json.loads((self.root/'desired').read_text())
+        data[0]['name'] = 'network'
+        data[0]['resources'][0]['config'] = json.dumps({'Item':{'name':'app','version':1,
+            'from':{'StackOutput':{'stack':'dev','resource':'app','output':'uid'}}}})
+        (self.root/'desired').write_text(json.dumps(data))
+        self.assertIn('cycle',self.cli('plan','network',ok=False))
+
+    def report(self):
+        return json.loads(self.cli('plan','--json','dev'))
+
+    def test_json_plan(self):
+        data = self.report()
+        self.assertEqual(data['schema'],1)
+        self.assertEqual(data['stack'],'dev')
+        self.assertEqual(data['summary']['create'],2)
+        self.assertEqual([op['id'] for op in data['operations']], ['parent','child'])
+        self.assertEqual(self.calls(),[])
+        self.apply()
+        self.assertEqual(self.report()['summary']['unchanged'],2)
+        self.desired(dict(P,config=json.dumps({'Item':dict(name='parent',version=2,
+                     nested=[{'Plain':{'value':'secret-marker'}}])})))
+        changed = self.report()
+        self.assertNotIn('secret-marker',json.dumps(changed))
+        self.assertEqual([op['action'] for op in changed['operations']],['update','delete'])
+        self.cli('apply','dev','--json',ok=False)
+
+    def test_json_replacement_and_drift(self):
+        self.install_v2()
+        self.apply()
+        (self.root/'object-parent').write_text(resource('parent',version=3)['config'])
+        self.assertTrue(self.report()['operations'][0]['drift'])
+        self.desired(dict(resource('destination'),id='parent'))
+        data = self.report()
+        self.assertEqual(len(data['operations']),1)
+        self.assertEqual(data['summary']['replace'],1)
+        self.assertNotIn('destroy',self.operations())
+
+    def save_plan(self, path='deploy.fplan'):
+        return json.loads(self.cli('plan','dev','--out',path,'--json'))
+
+    def apply_plan(self, path='deploy.fplan', **kwargs):
+        return self.cli('apply','dev','--plan',path,'--auto-apply',**kwargs)
+
+    def test_saved_plan(self):
+        self.install_v2()
+        report = self.save_plan()
+        path = self.root/'deploy.fplan'
+        self.assertEqual(path.stat().st_mode & 0o777,0o600)
+        self.assertEqual(json.loads(self.cli('plan','show',path,'--json')),report)
+        self.assertIn('parent',self.cli('plan','show',path))
+        self.apply_plan()
+        self.assertIn('stale',self.apply_plan(ok=False))
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_plan_modified(self):
+        self.save_plan()
+        path = self.root/'deploy.fplan'
+        raw = path.read_text()
+        self.cli('plan','dev','--out',path,ok=False)
+        self.assertEqual(path.read_text(),raw)
+        path.write_text(raw.replace('parent','edited'))
+        self.apply_plan(ok=False)
+        path.write_text(raw)
+        self.desired(P)
+        self.apply_plan(ok=False)
+        self.desired(P,C)
+        with (self.root/'provider').open('a') as f:
+            f.write('# different build\n')
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
+    def test_plan_live_drift(self):
+        self.install_v2()
+        self.apply()
+        self.desired(resource('parent',version=2))
+        self.save_plan()
+        (self.root/'object-parent').write_text(resource('parent',version=9)['config'])
+        self.assertIn('stale',self.apply_plan(ok=False))
+        self.assertEqual(self.operations().count('apply'),1)
+
+    def test_saved_source_change(self):
+        self.source()
+        self.consumer()
+        self.save_plan()
+        self.cli('refresh','network','--auto-apply',UID_VALUE='new-id')
+        self.apply_plan(ok=False)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_git_saved_plan(self):
+        self.remote()
+        self.save_plan()
+        self.apply_plan()
+        self.assertEqual(self.calls(),['apply parent','apply child'])
+
+    def test_plan_flags(self):
+        for args in [('apply','dev','--out','x'),('plan','dev','--plan','x'),
+                     ('plan','dev','--out'),('apply','dev','--plan','absent'),
+                     ('apply','dev','--plan','--auto-apply'),('destroy','dev','--plan','x')]:
+            self.cli(*args,ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_plan_time_tamper(self):
+        self.save_plan()
+        path = self.root/'deploy.fplan'
+        original = path.read_text()
+        stamp = json.loads(original)['issued_ns']
+        path.write_text(original.replace(str(stamp),str(stamp-1000)))
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
+    def test_plan_value_privacy(self):
+        desired = dict(P,config=json.dumps({'Item':dict(name='parent',version=1,
+                       password={'Plain':dict(value='synthetic-secret')})}))
+        self.desired(desired)
+        self.save_plan()
+        self.assertNotIn('synthetic-secret',(self.root/'deploy.fplan').read_text())
+        self.assertNotIn('synthetic-secret',self.cli('plan','show','deploy.fplan'))
+        self.desired(dict(P,config=desired['config'].replace('synthetic-secret','changed')))
+        self.apply_plan(ok=False)
+        self.assertEqual(self.calls(),[])
+
+    def test_parallel_waves(self):
+        self.desired(P, resource('peer'), resource('third'), C)
+        for op in ('apply','destroy'):
+            self.cli(op,'dev','--parallelism','2','--auto-apply',TRACE='1')
+            active = set()
+            peak = 0
+            events = self.root/'events'
+            lines = events.read_text().splitlines()
+            for line in lines:
+                event,name = line.split()
+                if event == 'start':
+                    active.add(name)
+                    peak = max(peak,len(active))
+                else:
+                    active.remove(name)
+            self.assertEqual(peak,2,lines)
+            self.assertFalse(active)
+            first,last = ('parent','child') if op=='apply' else ('child','parent')
+            self.assertLess(lines.index('finish '+first),lines.index('start '+last))
+            events.unlink()
+
+    def test_parallel_partial_failure(self):
+        self.desired(P,resource('peer'),C)
+        self.cli('apply','dev','--parallelism','2','--auto-apply',ok=False,FAIL='apply:parent',TRACE='1')
+        self.assertEqual([r['id'] for r in self.snapshot()['stack']],['peer'])
+        self.assertNotIn('apply child',self.calls())
+        self.apply()
+        self.assertEqual(self.calls().count('apply peer'),1)
+
+    def test_parallel_limits(self):
+        for value in ['0','33','bad','-3']:
+            self.cli('apply','dev','--parallelism',value,'--auto-apply',ok=False)
+        self.assertFalse((self.root/'calls').exists())
+
+    def test_parallel_git(self):
+        self.remote()
+        self.desired(P,resource('peer'),C)
+        self.cli('apply','dev','--parallelism','2','--auto-apply',TRACE='1')
+        self.root = self.other
+        self.assertIn('resources (3)',self.cli('show','dev'))
+
+    def test_parallel_publish_failure(self):
+        self.remote()
+        self.desired(P,resource('peer'),C)
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        msg = self.cli('apply','dev','--parallelism','2','--auto-apply',ok=False,TRACE='1')
+        self.assertIn('[recovery]',msg)
+        self.assertNotIn('apply child',self.calls())
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+
+    def test_recheck_source_during_approval(self):
+        self.source()
+        self.consumer()
+        p = sp.Popen([BIN,'apply','dev'],cwd=self.root,env=self.env,
+                     stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        import select
+        self.assertTrue(select.select([p.stdout],[],[],5)[0])
+        self.assertIn('mock:app',p.stdout.readline())
+        self.cli('refresh','network','--auto-apply',UID_VALUE='changed')
+        _,err = p.communicate('y\n',timeout=10)
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('changed',err)
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_final_checkpoint_failure(self):
+        self.desired(P)
+        self.script('provider', (self.root/'provider').read_text().replace(
+            "path.write_text(str(item['version']))",
+            "path.write_text(str(item['version']))\n    (root/'.fusion-state/dev/HEAD').mkdir()"))
+        msg = self.apply(ok=False)
+        self.assertIn('[recovery]',msg)
+        self.assertTrue((self.root/'live-parent').exists())
+        self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
+
+    def test_unchanged_dependency_barrier(self):
+        self.desired(P,C,resource('leaf','child'))
+        self.apply()
+        self.desired(resource('parent',version=2),C,resource('leaf','child',version=2))
+        self.cli('apply','dev','--auto-apply','--parallelism','4',TRACE='1')
+        self.assertEqual((self.root/'events').read_text().splitlines(),
+            ['start parent','finish parent','start leaf','finish leaf'])
 
 unittest.main()
