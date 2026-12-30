@@ -28,30 +28,7 @@ class Engine(unittest.TestCase):
         self.env = dict(PATH='/usr/bin:/bin', HOME=tmp.name, CLOUD=tmp.name,
                         GIT_CONFIG_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='file')
         self.script('config', '#!/bin/sh\ncat desired\n')
-        self.script('provider', """#!/usr/bin/python3
-import os, sys, json, pathlib
-root = pathlib.Path(os.environ['CLOUD'])
-op = sys.argv[1]
-item = json.loads(sys.argv[2])['Item']
-name = item['name']
-path = root / ('live-' + name)
-with (root/'calls').open('a') as log:
-    print(op, name, file=log)
-if os.getenv('TRACE') and op != 'exists':
-    import time
-    with (root/'events').open('a') as events:
-        print('start',name,file=events)
-    time.sleep(0.25)
-    with (root/'events').open('a') as events:
-        print('finish',name,file=events)
-if os.getenv('FAIL') == op + ':' + name:
-    sys.exit(1)
-if op == 'apply':
-    path.write_text(str(item['version']))
-if op == 'destroy':
-    path.unlink(missing_ok=True)
-print(json.dumps({'ok':True,'exists':path.exists()}))
-""")
+        self.script('provider', Path(__file__).with_name('provider_v2.py').read_text())
         self.cli('plugin', 'install', 'mock', self.root/'provider')
         self.desired(P, C)
 
@@ -73,8 +50,8 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         return self.cli('apply', 'dev', '--auto-apply', **kw)
 
     def calls(self):
-        return [s for s in (self.root/'calls').read_text().splitlines()
-                if not s.startswith('exists ')]
+        log = self.root/'calls'
+        return log.read_text().splitlines() if log.exists() else []
 
     def test_secret_rendering(self):
         def item(marker):
@@ -136,7 +113,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
 
     def test_repair(self):
         self.apply()
-        (self.root/'live-child').unlink()
+        (self.root/'object-child').unlink()
         self.assertIn('drift', self.cli('plan','dev'))
         self.apply()
         self.assertEqual(self.calls()[2:], ['apply child'])
@@ -201,7 +178,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.root = self.other.parent
         self.assertIn('no changes', self.apply())
         self.cli('rollback','dev','--auto-apply')
-        self.assertTrue((self.root/'live-child').exists())
+        self.assertTrue((self.root/'object-child').exists())
         self.assertEqual(self.git('ls-remote','origin','refs/fusion-locks/dev'),'')
 
     def test_git_push_failure(self):
@@ -276,7 +253,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('apply','dev','./adapter','--auto-apply')
         self.assertEqual(self.calls(), ['apply role:app','apply bucket'])
 
-    def test_incomplete_exists(self):
+    def test_incomplete_metadata(self):
         self.script('provider', "#!/bin/sh\nprintf '{\"ok\":true}'\n")
         self.apply(ok=False)
         self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
@@ -307,7 +284,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
     def install_v2(self, **kwargs):
         self.script('v2', Path(__file__).with_name('provider_v2.py').read_text())
         self.desired(P)
-        return self.cli('plugin','install','mock',self.root/'v2','--negotiate',**kwargs)
+        return self.cli('plugin','install','mock',self.root/'v2',**kwargs)
 
     def test_negotiation(self):
         self.assertIn('protocol 2', self.install_v2())
@@ -317,7 +294,11 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
     def test_rejected_negotiation(self):
         self.assertIn('unsupported', self.install_v2(ok=False, VERSION='3'))
         self.assertIn('plan', self.install_v2(ok=False, OMIT='plan'))
-        self.apply()  # original v1 installation remains usable
+        self.apply()  # original v2 installation remains usable
+        before = self.snapshot(), self.calls()
+        self.desired()
+        self.assertIn('unsupported',self.apply(ok=False,VERSION='1'))
+        self.assertEqual((self.snapshot(),self.calls()),before)
 
     def test_protocol_error(self):
         msg = self.install_v2(ok=False, ERROR_OP='metadata')
@@ -340,7 +321,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.install_v2()
         self.apply()
         snap = self.snapshot()
-        self.assertEqual(snap['schema'], 2)
+        self.assertEqual(snap['schema'], 3)
         self.assertEqual(snap['stack'][0]['outputs'], [{'name':'uid','value':'generated-parent'}])
         obj = self.root/'object-parent'
         obj.write_text(resource('parent',version=8)['config'])
@@ -385,11 +366,14 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
 
     def test_v2_downgrade(self):
-        self.install_v2()
         self.apply()
-        self.cli('plugin','install','mock',self.root/'provider')
-        self.cli('destroy','dev','--auto-apply',ok=False)
-        self.assertFalse((self.root/'calls').exists())
+        before = self.snapshot(), self.calls()
+        path = self.root/'.fusion/plugins/manifest.json'
+        records = json.loads(path.read_text())
+        records[0]['protocol'] = 1
+        path.write_text(json.dumps(records))
+        self.assertIn('protocol',self.cli('destroy','dev','--auto-apply',ok=False))
+        self.assertEqual((self.snapshot(),self.calls()),before)
 
     def test_replace(self):
         self.install_v2()
@@ -450,8 +434,6 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
 
     def test_import_refusal(self):
         args = ('import','dev','mock','parent','--auto-import')
-        self.assertIn('import', self.cli(*args,ok=False))
-        self.install_v2()
         self.assertIn('not found',self.cli(*args,ok=False))
         self.assertIn('support',self.cli(*args,ok=False,OMIT='import'))
         self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
@@ -490,30 +472,36 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertIn('[recovery]',self.apply(ok=False,UNCERTAIN='malformed'))
         self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
 
-    def test_mixed_versions(self):
-        self.install_v2()
-        self.cli('plugin','install','legacy',self.root/'provider')
-        self.desired(P, dict(C,provider='legacy'))
+    def test_mixed_providers(self):
+        self.cli('plugin','install','second',self.root/'provider')
+        self.desired(P, dict(C,provider='second'))
         self.apply()
-        self.assertEqual(self.calls(),['apply child'])
+        self.assertEqual(self.calls(),['apply parent','apply child'])
         self.assertIn('no changes',self.apply())
-        self.assertIn('requires v2',self.cli('refresh','dev','--auto-apply',ok=False))
         self.cli('destroy','dev','--auto-apply')
         self.assertEqual(self.snapshot()['stack'],[])
+        self.assertEqual(self.snapshot()['schema'],3)
 
-    def test_upgrade_legacy_state(self):
-        self.desired(P)
+    def test_unsupported_state(self):
         self.apply()
         base = self.root/'.fusion-state/dev'
-        old = self.snapshot()
-        for item in old['stack']:
-            del item['outputs'], item['protocol']
-        (base/((base/'HEAD').read_text()+'.json')).write_text(json.dumps(old))
-        self.install_v2()
-        (self.root/'object-parent').write_text(P['config'])
-        self.apply()
-        self.assertEqual(self.snapshot()['schema'],2)
-        self.assertNotIn('apply',self.operations())
+        head = (base/'HEAD').read_text()
+        path = base/(head+'.json')
+        initial = self.snapshot()
+        self.desired()
+        for schema, protocol in [(1,1),(2,2),(4,2),(3,1),(3,None)]:
+            with self.subTest(schema=schema, protocol=protocol):
+                state = dict(initial, schema=schema)
+                item = state['stack'][0]
+                if protocol is None:
+                    del item['protocol']
+                else:
+                    item['protocol'] = protocol
+                path.write_text(json.dumps(state))
+                before = self.calls(), path.read_bytes(), self.operations()
+                self.assertIn('unsupported',self.apply(ok=False))
+                self.assertEqual((base/'HEAD').read_text(),head)
+                self.assertEqual((self.calls(),path.read_bytes(),self.operations()),before)
 
     def test_automatic_adoption(self):
         self.install_v2()
@@ -532,23 +520,26 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.assertEqual(self.operations().count('plan'),4)
         self.assertEqual(self.operations().count('apply'),1)
 
-    def test_explicit_v1_selection(self):
-        self.assertIn('protocol 1',self.install_v2(VERSION='1'))
-        self.apply()
-        self.assertEqual(self.operations(),['metadata','exists','apply'])
+    def test_reject_v1_selection(self):
+        manifest = self.root/'.fusion/plugins/manifest.json'
+        before = manifest.read_bytes()
+        self.assertIn('unsupported',self.install_v2(VERSION='1',ok=False))
+        self.assertEqual(manifest.read_bytes(),before)
+        self.assertEqual(self.calls(),[])
 
     def test_no_silent_fallback(self):
         self.install_v2()
         self.assertIn('protocol', self.apply(ok=False,VERSION='1'))
-        self.assertEqual(self.operations(), ['metadata','metadata'])
+        self.assertEqual(self.operations(), ['metadata','metadata','metadata'])
 
     def test_legacy_manifest(self):
         path = self.root/'.fusion/plugins/manifest.json'
         records = json.loads(path.read_text())
         del records[0]['protocol']
         path.write_text(json.dumps(records))
-        self.apply()
-        self.assertEqual(self.calls(), ['apply parent','apply child'])
+        self.assertIn('protocol',self.apply(ok=False))
+        self.assertEqual(self.calls(),[])
+        self.assertFalse((self.root/'.fusion-state/dev/HEAD').exists())
 
     def test_protection(self):
         self.desired(dict(P,lifecycle={'prevent_destroy':True}))
@@ -579,7 +570,7 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.apply()
         self.desired()
         self.assertIn('retain', self.apply())
-        self.assertTrue((self.root/'live-parent').exists())
+        self.assertTrue((self.root/'object-parent').exists())
         self.assertEqual(self.snapshot()['stack'],[])
 
     def test_bad_lifecycle(self):
@@ -809,11 +800,11 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
     def test_final_checkpoint_failure(self):
         self.desired(P)
         self.script('provider', (self.root/'provider').read_text().replace(
-            "path.write_text(str(item['version']))",
-            "path.write_text(str(item['version']))\n    (root/'.fusion-state/dev/HEAD').mkdir()"))
+            "path.write_text(json.dumps(config))",
+            "path.write_text(json.dumps(config))\n    (root/'.fusion-state/dev/HEAD').mkdir()"))
         msg = self.apply(ok=False)
         self.assertIn('[recovery]',msg)
-        self.assertTrue((self.root/'live-parent').exists())
+        self.assertTrue((self.root/'object-parent').exists())
         self.assertTrue((self.root/'.fusion-state/dev/.lock').exists())
 
     def test_unchanged_dependency_barrier(self):
@@ -823,5 +814,130 @@ print(json.dumps({'ok':True,'exists':path.exists()}))
         self.cli('apply','dev','--auto-apply','--parallelism','4',TRACE='1')
         self.assertEqual((self.root/'events').read_text().splitlines(),
             ['start parent','finish parent','start leaf','finish leaf'])
+
+    def legacy_snapshot(self):
+        self.script('config', '#!/bin/sh\ntouch config-ran; exit 1\n')
+        records = [dict(r, protocol=2, outputs=[dict(name='uid', value='private-marker')])
+                   for r in (P,C)]
+        return dict(schema=2, parent='', stack=records)
+
+    def seed_file(self, data):
+        import hashlib
+        base = self.root/'.fusion-state/dev'
+        base.mkdir(parents=True,exist_ok=True)
+        raw = json.dumps(data).encode()
+        tip = hashlib.sha256(raw).hexdigest()
+        (base/(tip+'.json')).write_bytes(raw)
+        (base/'HEAD').write_text(tip)
+        return base,tip
+
+    def untouched(self):
+        self.assertFalse((self.root/'config-ran').exists())
+        self.assertEqual(self.operations(),['metadata'])  # setup registration only
+        self.assertEqual(self.calls(),[])
+
+    def test_migration_file(self):
+        data = self.legacy_snapshot()
+        base,tip = self.seed_file(data)
+        before = {p:p.read_bytes() for p in base.iterdir()}
+        self.assertIn('schema 2',self.cli('state','version','dev'))
+        self.assertIn('unsupported',self.cli('show','dev',ok=False))
+        preview = self.cli('state','migrate','dev','--dry-run')
+        self.assertIn('2 -> 3',preview)
+        self.assertNotIn('private-marker',preview)
+        self.assertEqual(before,{p:p.read_bytes() for p in base.iterdir()})
+        (base/'.lock').write_text('busy')
+        self.cli('state','migrate','dev',ok=False)
+        self.assertEqual((base/'HEAD').read_text(),tip)
+        (base/'.lock').unlink()
+        self.assertIn('2 -> 3',self.cli('state','migrate','dev'))
+        self.assertIn('schema 3',self.cli('state','version','dev'))
+        self.assertIn(tip,self.cli('show','dev'))
+        self.assertEqual((base/(tip+'.json')).read_bytes(),before[base/(tip+'.json')])
+        expected = [dict(r,lifecycle=dict(prevent_destroy=False,retain_on_delete=False),sources=[])
+                    for r in data['stack']]
+        self.assertEqual(self.snapshot(),dict(schema=3,parent=tip,stack=expected))
+        head = (base/'HEAD').read_text()
+        self.assertIn('already',self.cli('state','migrate','dev'))
+        self.assertEqual((base/'HEAD').read_text(),head)
+        self.untouched()
+
+    def test_migration_history(self):
+        data = self.legacy_snapshot()
+        base,ancestor = self.seed_file(dict(data,stack=[]))
+        for r in data['stack']:
+            r.update(lifecycle=dict(prevent_destroy=False,retain_on_delete=False),sources=[])
+        _,old = self.seed_file(dict(data,parent=ancestor))
+        self.cli('state','migrate','dev')
+        history = self.cli('show','dev')
+        self.assertIn(old,history)
+        self.assertIn(ancestor,history)
+        self.assertIn('unsupported',self.cli('rollback','dev','--auto-apply',ok=False))
+        self.untouched()
+        self.script('config', '#!/bin/sh\ncat desired\n')
+        for r in data['stack']:
+            (self.root/('object-'+r['id'])).write_text(r['config'])
+        self.apply()
+        self.assertEqual(self.calls(),[])
+        self.assertTrue((base/(old+'.json')).exists())
+
+    def test_migration_corrupt_file(self):
+        base,tip = self.seed_file(self.legacy_snapshot())
+        (base/(tip+'.json')).write_text('{}')
+        self.assertIn('HEAD',self.cli('state','migrate','dev',ok=False))
+        self.assertEqual((base/'HEAD').read_text(),tip)
+        self.untouched()
+
+    def test_migration_invalid(self):
+        data = self.legacy_snapshot()
+        for args in [('version',),('version','dev','--dry-run'),('migrate','dev','extra'),
+                     ('migrate','dev','--auto-apply'),('migrate','absent')]:
+            self.cli('state',*args,ok=False)
+        for change in [dict(schema=1),dict(schema=4),dict(stack=[P]),
+                       dict(stack=[dict(P,protocol=1)]),dict(stack=[dict(C,protocol=2)]),
+                       dict(stack=[dict(P,config='broken',protocol=2)]),
+                       dict(stack=[dict(P,protocol=2,lifecycle={'prevent_destory':True})])]:
+            base,tip = self.seed_file(data | change)
+            for flags in [[],['--dry-run']]:
+                self.cli('state','migrate','dev',*flags,ok=False)
+                self.assertEqual((base/'HEAD').read_text(),tip)
+                self.assertFalse((base/'.lock').exists())
+        self.untouched()
+
+    def seed_git(self):
+        data = self.legacy_snapshot()
+        self.remote()
+        (self.root/'snapshot.json').write_text(json.dumps(data))
+        self.git('add','snapshot.json')
+        self.git('-c','user.name=test','-c','user.email=test@localhost','commit','-qm','fixture')
+        self.git('push','-q','origin','HEAD:refs/fusion/dev')
+        return self.git('rev-parse','HEAD')
+
+    def test_migration_git(self):
+        tip = self.seed_git()
+        ref = 'refs/fusion/dev'
+        self.assertIn('schema 2',self.cli('state','version','dev'))
+        self.cli('state','migrate','dev','--dry-run')
+        self.assertFalse(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.assertEqual(self.git('ls-remote','origin',ref).split()[0],tip)
+        self.cli('state','migrate','dev')
+        self.assertEqual(self.git('rev-parse',ref+'^'),tip)
+        new = self.git('rev-parse',ref)
+        self.assertEqual(self.git('ls-remote','origin',ref).split()[0],new)
+        self.assertFalse(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.untouched()
+        self.root = self.other
+        self.assertIn('resources (2)',self.cli('show','dev'))
+        self.cli('state','migrate','dev')
+        self.assertEqual(self.git('rev-parse',ref),new)
+
+    def test_migration_recovery(self):
+        tip = self.seed_git()
+        self.script('origin.git/hooks/update', '#!/bin/sh\n[ "$1" != refs/fusion/dev ]\n')
+        self.assertIn('[recovery]',self.cli('state','migrate','dev',ok=False))
+        self.assertTrue(self.git('ls-remote','origin','refs/fusion-locks/dev'))
+        self.assertEqual(self.git('ls-remote','origin','refs/fusion/dev').split()[0],tip)
+        self.assertEqual(self.git('rev-parse','refs/fusion/dev^'),tip)
+        self.untouched()
 
 unittest.main()

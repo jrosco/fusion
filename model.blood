@@ -32,7 +32,8 @@ priv struct Resource {
     depends_on: Vec<str> = [],
     lifecycle: Lifecycle = Lifecycle {},
     sources: Vec<SourcePin> = [],
-    protocol: u64 = 1,
+    // Zero means unset in desired configuration. State requires an explicit v2 stamp.
+    protocol: u64 = 0,
     outputs: Vec<Attribute> = [],
 }
 

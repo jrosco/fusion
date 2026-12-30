@@ -60,12 +60,8 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
             }
             backend = .Some(raw[i].clone())
         } else {
-            if raw[i] == "--negotiate" && i == 4 && raw.len() == 5 && raw[0] == "plugin" && raw[1] == "install" {
-                args.push(raw[i].clone())
-                i += 1
-                continue
-            }
-            if raw[i].starts_with("--") && raw[i] != "--auto-apply" && raw[i] != "--auto-import" && raw[i] != "--allow-replace" {
+            let preview = raw[i] == "--dry-run" && raw[0] == "state"
+            if raw[i].starts_with("--") && !preview && raw[i] != "--auto-apply" && raw[i] != "--auto-import" && raw[i] != "--allow-replace" {
                 fail Error { kind: .Validation, message: "unknown option ${raw[i]}" }
             }
             args.push(raw[i].clone())
@@ -116,9 +112,11 @@ priv fn usage() -> str {
     u.push("  fusion import <stack> <provider> <id>   record an existing v2 resource [--auto-import]\n")
     u.push("  fusion refresh <stack>                 checkpoint observed v2 state [--auto-apply]\n")
     u.push("  fusion outputs <stack>                 print recorded public provider outputs\n")
+    u.push("  fusion state version <stack>           inspect the current snapshot schema\n")
+    u.push("  fusion state migrate <stack> [--dry-run]  upgrade schema 2 to 3 without providers\n")
     u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
-    u.push("  fusion plugin install N PATH [--negotiate]  register provider (default v1)\n")
+    u.push("  fusion plugin install N PATH  negotiate and register a v2 provider\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
     u.push("  --parallelism N    independent operations per batch (1–32; default 1)\n")
@@ -152,6 +150,23 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
         if args.len() == 0 {
             std.sys.Stdio.write_out(usage())?
             1
+        } else if args[0] == "state" {
+            let preview = args.len() == 4 && args[3] == "--dry-run"
+            let invalid = Error { kind: .Validation, message: "usage: fusion state version <stack> | fusion state migrate <stack> [--dry-run]" }
+            if args.len() != 3 && !preview { fail invalid }
+            let name = args[2].clone()
+            if name.is_empty() || name.starts_with("-") || name == "." || name.contains("..") || name.contains("/") || name.contains("\\") || name.contains(":") { fail invalid }
+            let text = if args[1] == "version" && !preview {
+                backend_pull(backend, name)?
+                state_version(backend, name)?
+            } else if args[1] == "migrate" && preview {
+                backend_pull(backend, name)?
+                migrate_state(backend, name, read_head(backend, name)?, .None)?
+            } else if args[1] == "migrate" {
+                reconcile(backend, name, .Migrate, approval, config.state_retention)?
+            } else { fail invalid }
+            std.sys.Stdio.write_out(text)?
+            0
         } else if args[0] == "init" {
             // fusion init [--state-backend <backend>] [<backend>]
             // With no arguments, show current config.
@@ -224,8 +239,8 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
             }
             std.sys.Stdio.write_out(reconcile(backend, name, .Rollback { hash: nth_positional(args, 1) }, approval, config.state_retention)?)?
             0
-        } else if args[0] == "plugin" && args.len() >= 4 && args[1] == "install" {
-            std.sys.Stdio.write_out(plugin_install(args[2], args[3], if has_flag(args, "--negotiate") { .Negotiate } else { .Legacy })?)?
+        } else if args[0] == "plugin" && args.len() == 4 && args[1] == "install" {
+            std.sys.Stdio.write_out(plugin_install(args[2], args[3])?)?
             0
         } else {
             std.sys.Stdio.write_out(usage())?

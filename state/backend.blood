@@ -99,13 +99,9 @@ priv fn read_state(backend: StateBackend, stack: str) -> Vec<Resource> needs { s
 }
 
 priv fn write_snapshot(backend: StateBackend, stack: str, resources: [Resource], parent: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Error } {
+    let snap = Snapshot { schema: 3, parent: parent.clone(), stack: resources.to_vec() }
+    validate_snapshot(snap)?
     backend_make_dir(backend, stack)?
-    let schema: u64 = 1
-    for resource in resources {
-        if resource.protocol == 2 && schema == 1 { schema = 2 }
-        if resource.sources.len() > 0 || resource.lifecycle != (Lifecycle {}) { schema = 3 }
-    }
-    let snap = Snapshot { schema, parent: parent.clone(), stack: resources.to_vec() }
     let content = std.json.encode(snap)
     let hash = backend_write_blob(backend, stack, content)?
     backend_write_head(backend, stack, hash)?
@@ -120,14 +116,14 @@ priv fn prune_history(backend: StateBackend, stack: str, retention: u64) needs {
     let c = cur.clone()
     while !c.is_empty() && depth < retention && backend_blob_exists(backend, stack, c)? {
         let content = backend_read_blob(backend, stack, c)?
-        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return }
+        let snap = decode_snapshot(content) catch { Error => return }
         c = snap.parent.clone()
         depth += 1
     }
     let d = c.clone()
     while !d.is_empty() && backend_blob_exists(backend, stack, d)? {
         let content = backend_read_blob(backend, stack, d)?
-        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return }
+        let snap = decode_snapshot(content) catch { Error => return }
         backend_remove_blob(backend, stack, d)?
         d = snap.parent.clone()
     }
@@ -141,25 +137,38 @@ priv fn lock_path(backend: StateBackend, stack: str) -> str needs { std.sys.Fs, 
     backend_lock(backend, stack)?
 }
 
+@derive(std.Json)
+priv struct HistoryLink {
+    parent: str,
+}
+
 priv fn parent_chain(backend: StateBackend, stack: str, tip: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let chain: Vec<str> = []
     let cur = tip.clone()
     while !cur.is_empty() && backend_blob_exists(backend, stack, cur)? {
         chain.push(cur.clone())
         let content = backend_read_blob(backend, stack, cur)?
-        let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => return chain }
-        cur = snap.parent.clone()
+        // An upgraded stack may have older ancestors. Never execute their resources.
+        let header: HistoryLink = std.json.decode(content) catch { std.json.Bad => fail Error { message: "bad snapshot history" } }
+        for seen in chain { if seen == header.parent { fail Error { message: "cycle in snapshot history" } } }
+        cur = header.parent.clone()
     }
     chain
 }
 
 priv fn decode_snapshot(content: str) -> Snapshot fails { Error } {
     let snap: Snapshot = std.json.decode(content) catch { std.json.Bad => fail Error { message: "bad state JSON" } }
-    if snap.schema < 1 || snap.schema > 3 { fail Error { message: "unsupported state schema" } }
+    validate_snapshot(snap)?
+    snap
+}
+
+priv fn validate_snapshot(snap: Snapshot) fails { Error } {
+    if snap.schema != 3 {
+        fail Error { message: "unsupported state schema ${snap.schema}; expected 3. For schema 2 preview `fusion state migrate <stack> --dry-run`; otherwise preserve state and use a compatible engine" }
+    }
     for resource in snap.stack {
-        if resource.protocol < 1 || resource.protocol > 2 || resource.protocol > snap.schema || (resource.protocol == 1 && resource.outputs.len() > 0) {
-            fail Error { message: "inconsistent provider state for ${resource.id}" }
+        if resource.protocol != 2 {
+            fail Error { message: "unsupported provider protocol for ${resource.id}; expected v2. Inspect the snapshot with a compatible engine" }
         }
     }
-    snap
 }

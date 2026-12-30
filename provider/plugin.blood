@@ -16,7 +16,8 @@ priv fn manifest_path() -> str needs { std.sys.Env } {
 priv struct PluginEntry {
     name: str,
     bin: str,
-    protocol: u64 = 1,
+    // Decode old entries for reinstallation, but never dispatch an unversioned plugin.
+    protocol: u64 = 0,
 }
 
 priv fn installed_plugin(name: str) -> PluginEntry needs { std.sys.Fs, std.sys.Env } fails { Error } {
@@ -43,13 +44,7 @@ priv fn lookup_plugin(path: str, name: str) -> PluginEntry needs { std.sys.Fs } 
     fail Error { kind: .Provider, message: "no plugin installed for provider '$name'" }
 }
 
-@derive(Copy)
-priv enum Installation {
-    Legacy,
-    Negotiate,
-}
-
-priv fn plugin_install(name: str, bin: str, mode: Installation) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
+priv fn plugin_install(name: str, bin: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {
     // Reject a bad target up front — the #1 footgun is passing the clone *directory*
     // (trailing slash) instead of the built binary.
     let st = std.sys.Fs.stat(bin) catch {
@@ -70,10 +65,7 @@ priv fn plugin_install(name: str, bin: str, mode: Installation) -> str needs { s
     for e in entries {
         if e.name != name { kept.push(e.clone()) }
     }
-    let protocol: u64 = match mode {
-        .Legacy => 1,
-        .Negotiate => negotiate(name, bin, .Compatible)?.protocol,
-    }
+    let protocol = negotiate(name, bin)?.protocol
     kept.push(PluginEntry { name: name.clone(), bin: bin.clone(), protocol })
     std.sys.Fs.write_atomic(path, std.json.encode(kept))?
     "installed provider '$name' (protocol $protocol)\n"

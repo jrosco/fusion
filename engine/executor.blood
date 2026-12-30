@@ -11,6 +11,7 @@ priv struct Approval {
 
 priv enum Goal {
     Apply { resources: Vec<Resource>, saved: Option<SavedPlan>, path: str },
+    Migrate,
     Destroy,
     Import { provider: str, id: str },
     Refresh,
@@ -50,6 +51,7 @@ priv fn reconcile(backend: StateBackend, stack: str, goal: Goal, approval: Appro
 priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval: Approval, retention: u64, lock: str) -> str needs { std.tasks.Tasks, Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Error } {
     backend_pull(backend, stack)?
     let base = read_head(backend, stack)?
+    if goal is .Migrate { return migrate_state(backend, stack, base, .Some(lock.clone()))? }
     let current = order_resources(read_state(backend, stack)?)?
     if goal is .Import | .Refresh {
         let observed = observe_stack(goal, current, approval)?
@@ -64,7 +66,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     let desired: Vec<Resource> = match goal {
         .Apply { resources, .. } => resolve_resources(backend, stack, resources)?,
         .Destroy => [],
-        .Refresh | .Import => fail Error { message: "unexpected observation goal" },
+        .Migrate | .Refresh | .Import => fail Error { message: "unexpected observation goal" },
         .Rollback { hash } => {
             if base.is_empty() { return "no state to roll back\n" }
             target = match hash {
