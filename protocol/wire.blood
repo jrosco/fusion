@@ -1,0 +1,68 @@
+namespace fusion_protocol
+
+/// Metadata is the only operation without a v2 argv prefix.
+@derive(std.Json, Eq)
+pub struct Offer {
+    protocols: Vec<u64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Attribute {
+    name: str,
+    value: str,
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderFailure {
+    code: str,
+    message: str,
+    retryable: bool,
+}
+
+@derive(std.Json, Eq)
+pub struct Response {
+    ok: bool,
+    protocol: u64 = 0,
+    capabilities: Vec<str> = [],
+    id: Option<str> = .None,
+    depends_on: Vec<str> = [],
+    config: Option<str> = .None,
+    action: Option<str> = .None,
+    outputs: Option<Vec<Attribute>> = .None,
+    exists: Option<bool> = .None,
+    output: str = "",
+    why: str = "",
+    error: Option<ProviderFailure> = .None,
+}
+
+pub fn supports(response: Response, operation: str) -> bool {
+    for capability in response.capabilities {
+        if capability == operation { return true }
+    }
+    false
+}
+
+pub fn required_capabilities() -> Vec<str> {
+    ["read", "plan", "apply", "destroy"]
+}
+
+pub fn rejection(code: str, message: str, retryable: bool) -> Response {
+    let error = ProviderFailure { code: code.clone(), message: message.clone(), retryable }
+    Response { protocol: 2, ok: false, error: .Some(error) }
+}
+
+pub fn negotiate(offer: Offer, allow_import: bool) -> Response {
+    for version in offer.protocols {
+        if version == 2 {
+            let capabilities = required_capabilities()
+            if allow_import { capabilities.push("import") }
+            return Response { protocol: 2, ok: true, capabilities }
+        }
+    }
+    rejection("UnsupportedProtocol", "expected protocol 2", false)
+}
+
+/// Check the common envelope. Callers must also check operation-specific fields.
+pub fn valid_response(reply: Response) -> bool {
+    reply.protocol == 2 && reply.ok != (reply.error is .Some)
+}

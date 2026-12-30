@@ -53,7 +53,7 @@ priv fn migration_resources(content: str) -> Vec<Resource> fails { Error } {
         if r.lifecycle != (fusion.Lifecycle {}) || r.sources.len() != 0 { fail Error { message: "unexpected lifecycle or references in schema 2" } }
         let config = std.json.Value.parse(r.config) catch { std.json.Bad => fail Error { message: "invalid config for ${r.id}" } }
         if !config.is_object() { fail Error { message: "expected an object for ${r.id}" } }
-        let _ = attributes(Response { ok: true, outputs: .Some(r.outputs.clone()) }, r.id)?
+        let _ = attributes(fusion_protocol.Response { ok: true, outputs: .Some(r.outputs.clone()) }, r.id)?
     }
     // Preserve original resource order and opaque config strings, not the sorted graph.
     snap.stack

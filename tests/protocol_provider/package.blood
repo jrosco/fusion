@@ -1,0 +1,10 @@
+Package {
+    name: "fixture"
+    version: "0.1.0"
+    entry: "fixture.main"
+    deps: [
+        Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }
+        Dep { name: "fusion_protocol", source: .Path { path: "../protocol" }, caps: [] }
+    ]
+    caps: [.Stdio, .Env]
+}

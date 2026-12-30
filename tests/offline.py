@@ -579,6 +579,29 @@ class Engine(unittest.TestCase):
             self.apply(ok=False)
         self.assertFalse((self.root/'calls').exists())
 
+    def test_blood_protocol_consumer(self):
+        # This workspace intentionally contains neither engine nor AWS code.
+        import shutil
+        tests = Path(__file__).resolve().parent
+        lab = self.root/'consumer'
+        for src,dest in [(tests.parent/'core','core'),(tests.parent/'protocol','protocol'),
+                         (tests/'protocol_provider','fixture')]:
+            shutil.copytree(src,lab/dest)
+        (lab/'workspace.blood').write_text('Workspace { members: ["core","protocol","fixture"] }\n')
+        binary = self.root/'fixture'
+        sp.run(['blood','build','fixture.main','-o',binary],cwd=lab,check=True)
+        self.cli('plugin','install','mock',binary)
+        self.desired(P)
+        self.apply()
+        self.assertEqual(self.snapshot()['stack'][0]['outputs'],[dict(name='uid',value='parent')])
+        self.cli('destroy','dev','--auto-apply')
+        self.assertEqual(self.snapshot()['stack'],[])
+        rejected = self.cli('import','dev','mock','missing','--auto-import',ok=False)
+        self.assertIn('NotFound',rejected)
+        bad = json.loads(sp.check_output([binary,'v2','destroy','{}','{}'],env=self.env,cwd=self.root))
+        self.assertEqual(bad['error']['code'],'InvalidRequest')
+        self.assertFalse(bad['ok'])
+
     def test_independent_sdk(self):
         # Build in a workspace with just the SDK and consumer, not the CLI.
         import shutil

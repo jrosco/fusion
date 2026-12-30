@@ -1,96 +1,68 @@
 namespace fusion_engine
 
-@derive(std.Json)
-priv struct ProviderFailure {
-    code: str,
-    message: str,
-    retryable: bool,
+priv fn metadata_request() -> fusion_protocol.Request {
+    .Metadata { offer: fusion_protocol.Offer { protocols: [2] } }
 }
 
-@derive(std.Json)
-priv struct Response {
-    ok: bool,
-    protocol: u64 = 0,
-    capabilities: Vec<str> = [],
-    id: Option<str> = .None,
-    depends_on: Vec<str> = [],
-    config: Option<str> = .None,
-    action: Option<str> = .None,
-    outputs: Option<Vec<Attribute>> = .None,
-    exists: Option<bool> = .None,
-    output: str = "",
-    why: str = "",
-    error: Option<ProviderFailure> = .None,
-}
-
-priv fn supports(response: Response, operation: str) -> bool {
-    for capability in response.capabilities {
-        if capability == operation { return true }
-    }
-    false
-}
-
-priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
-    let offer = "{\"protocols\":[2]}"
+priv fn negotiate(name: str, bin: str) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
     let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
-    let response = invoke(probe, "metadata", offer, .None)?
-    if response.protocol != 2 {
-        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}; expected v2" }
-    }
-    let required: Vec<str> = ["read", "plan", "apply", "destroy"]
-    for operation in required {
-        if !supports(response, operation) {
-            fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
-        }
-    }
+    let response = invoke(probe, metadata_request())?
+    require_capabilities(name, response)?
     response
 }
 
-priv fn protocol_failure(operation: str, move message: str) -> Error {
-    if operation == "apply" || operation == "destroy" { return Error { kind: .Recovery, message } }
+priv fn require_capabilities(name: str, response: fusion_protocol.Response) fails { Error } {
+    let required = fusion_protocol.required_capabilities()
+    for operation in required {
+        if !fusion_protocol.supports(response, operation) {
+            fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
+        }
+    }
+}
+
+priv fn protocol_failure(call: fusion_protocol.Request, move message: str) -> Error {
+    if fusion_protocol.mutates(call) { return Error { kind: .Recovery, message } }
     Error { kind: .Provider, message }
 }
 
-priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn invoke_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let operation = fusion_protocol.operation(call)
     let name = plugin.name.clone()
     let bin = plugin.bin.clone()
     let settings = read_engine_config()?
     let command = std.sys.command(bin)
     std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
-    if operation != "metadata" { std.sys.arg(mut command, "v2") }
-    std.sys.arg(mut command, operation)
-    std.sys.arg(mut command, config)
-    if previous is .Some(value) { std.sys.arg(mut command, value) }
+    for arg in fusion_protocol.arguments(call) { std.sys.arg(mut command, arg) }
     let result = std.sys.Process.run_status(command) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms"),
+        std.sys.IoError { kind: .TimedOut, .. } => fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms"),
         std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" },
     }
-    if result.timed_out { fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
+    if result.timed_out { fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
     if !(result.status is .Code { code: 0 }) {
-        fail protocol_failure(operation, move "$name $operation exited non-zero")
+        fail protocol_failure(call, move "$name $operation exited non-zero")
     }
-    let response: Response = std.json.decode(result.stdout) catch {
-        std.json.Bad => fail protocol_failure(operation, move "$name $operation returned invalid JSON response"),
+    let response: fusion_protocol.Response = std.json.decode(result.stdout) catch {
+        std.json.Bad => fail protocol_failure(call, move "$name $operation returned invalid JSON response"),
     }
-    if operation != "metadata" && response.protocol != 2 {
-        fail protocol_failure(operation, move "$name $operation protocol mismatch")
+    if response.protocol != 2 {
+        fail protocol_failure(call, move "$name $operation unsupported protocol ${response.protocol}; expected v2")
     }
-    if response.ok == (response.error is .Some) {
-        fail protocol_failure(operation, move "$name $operation inconsistent success/error fields")
+    if !fusion_protocol.valid_response(response) {
+        fail protocol_failure(call, move "$name $operation inconsistent success/error fields")
     }
     response
 }
 
 // Retry only an explicit, structured transient rejection of a read-only call.
-priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
-    let read_only = operation == "read" || operation == "plan" || operation == "import" || operation == "metadata"
-    let response = invoke_once(plugin, operation, config, previous)?
-    if read_only {
+priv fn invoke(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let operation = fusion_protocol.operation(call)
+    let response = invoke_once(plugin, call)?
+    if !fusion_protocol.mutates(call) {
         for delay in [100i64, 200] {
             let .Some(problem) = response.error else { break }
-            if !problem.retryable || response.protocol != 2 { break }
+            if !problem.retryable { break }
             std.sys.Clock.sleep(std.time.millis(delay))
-            response = invoke_once(plugin, operation, config, previous)?
+            response = invoke_once(plugin, call)?
         }
     }
     if response.error is .Some(problem) {

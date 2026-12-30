@@ -158,6 +158,19 @@ example](tests/sdk/main.blood) and [manifest contract](PROTOCOL.md#4-config-cont
 The fixture uses a mock provider. AWS model helpers are still separate; their
 migration to the SDK is planned in Phase 6D.
 
+## Provider SDK
+
+Provider authors can depend on `fusion_protocol` (`protocol/`, `caps: []`)
+without linking the CLI or importing a cloud model. Use `parse_request` for
+argv, `negotiate` for metadata, `Response` for successful results and
+`rejection` for structured errors. The SDK has no host permissions. Your
+executable owns process I/O, resource validation and cloud calls.
+
+See the [v2 contract](PROTOCOL.md#provider-protocol-v2) and [standalone Blood
+provider fixture](tests/protocol_provider/main.blood). The fixture also consumes
+`core/` to exercise both packages; real providers need it only if they use the
+configuration API. This does not change provider installation or state versions.
+
 ## Source layout
 
 Run commands from the workspace root. The CLI binary is still named `fusion`.
@@ -165,6 +178,7 @@ Run commands from the workspace root. The CLI binary is still named `fusion`.
 | Location | Contents |
 | --- | --- |
 | `core/` | Public `fusion` SDK: declarations, inputs and manifest emission |
+| `protocol/` | Public `fusion_protocol` SDK: v2 requests, negotiation, replies and errors |
 | `engine/` | `fusion_engine` entry point, internal resources, snapshots and errors |
 | `engine/cli/` | Arguments, config decoding and rendering |
 | `engine/execution/` | Dependencies, references, planning and execution |
@@ -179,7 +193,7 @@ Place Blood tests beside the code they exercise. Run `blood test --list` to chec
 
 ```sh
 blood check && blood test
-blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate
 python3 tests/offline.py
 ```
 
