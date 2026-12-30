@@ -30,26 +30,14 @@ priv fn supports(response: Response, operation: str) -> bool {
     false
 }
 
-@derive(Copy)
-priv enum Offer {
-    Compatible,
-    Pinned,
-}
-
-priv fn negotiate(name: str, bin: str, mode: Offer) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
-    let offer = match mode {
-        .Compatible => "{\"protocols\":[2,1]}",
-        .Pinned => "{\"protocols\":[2]}",
-    }
+priv fn negotiate(name: str, bin: str) -> Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
+    let offer = "{\"protocols\":[2]}"
     let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
     let response = invoke(probe, "metadata", offer, .None)?
-    let required: Vec<str> = if response.protocol == 2 {
-        ["read", "plan", "apply", "destroy"]
-    } else if response.protocol == 1 && mode is .Compatible {
-        ["exists", "apply", "destroy"]
-    } else {
-        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}" }
+    if response.protocol != 2 {
+        fail Error { kind: .Provider, message: "$name metadata: unsupported protocol ${response.protocol}; expected v2" }
     }
+    let required: Vec<str> = ["read", "plan", "apply", "destroy"]
     for operation in required {
         if !supports(response, operation) {
             fail Error { kind: .Provider, message: "$name metadata: missing $operation capability" }
@@ -69,7 +57,7 @@ priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: 
     let settings = read_engine_config()?
     let command = std.sys.command(bin)
     std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
-    if plugin.protocol == 2 && operation != "metadata" { std.sys.arg(mut command, "v2") }
+    if operation != "metadata" { std.sys.arg(mut command, "v2") }
     std.sys.arg(mut command, operation)
     std.sys.arg(mut command, config)
     if previous is .Some(value) { std.sys.arg(mut command, value) }
@@ -79,17 +67,15 @@ priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: 
     }
     if result.timed_out { fail protocol_failure(operation, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
     if !(result.status is .Code { code: 0 }) {
-        if plugin.protocol == 2 { fail protocol_failure(operation, move "$name $operation exited non-zero") }
-        fail Error { kind: .Provider, message: "$name $operation exited non-zero: ${result.stderr}" }
+        fail protocol_failure(operation, move "$name $operation exited non-zero")
     }
     let response: Response = std.json.decode(result.stdout) catch {
         std.json.Bad => fail protocol_failure(operation, move "$name $operation returned invalid JSON response"),
     }
-    let legacy = plugin.protocol == 1 && response.protocol == 0
-    if operation != "metadata" && !legacy && response.protocol != plugin.protocol {
+    if operation != "metadata" && response.protocol != 2 {
         fail protocol_failure(operation, move "$name $operation protocol mismatch")
     }
-    if plugin.protocol == 2 && response.ok == (response.error is .Some) {
+    if response.ok == (response.error is .Some) {
         fail protocol_failure(operation, move "$name $operation inconsistent success/error fields")
     }
     response
@@ -99,7 +85,7 @@ priv fn invoke_once(plugin: PluginEntry, operation: str, config: str, previous: 
 priv fn invoke(plugin: PluginEntry, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let read_only = operation == "read" || operation == "plan" || operation == "import" || operation == "metadata"
     let response = invoke_once(plugin, operation, config, previous)?
-    if plugin.protocol == 2 && read_only {
+    if read_only {
         for delay in [100i64, 200] {
             let .Some(problem) = response.error else { break }
             if !problem.retryable || response.protocol != 2 { break }

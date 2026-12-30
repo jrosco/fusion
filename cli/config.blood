@@ -48,7 +48,7 @@ priv fn load_stacks(config_bin: str) -> Vec<Stack> needs { std.sys.Process } fai
             if s.name == name { fail Error { kind: .Validation, message: "duplicate stack: $name" } }
         }
         for resource in s.resources {
-            if resource.protocol != 1 || resource.outputs.len() > 0 || resource.sources.len() > 0 {
+            if resource.protocol != 0 || resource.outputs.len() > 0 || resource.sources.len() > 0 {
                 fail Error { kind: .Validation, message: "provider protocol, outputs and sources are state-only" }
             }
         }

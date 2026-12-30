@@ -17,20 +17,19 @@ using Git state or recovering an interrupted deployment.
 ## Install a provider
 
 ```console
-fusion plugin install aws ./aws-provider
+fusion plugin install aws/s3 /absolute/path/to/s3-provider
+fusion plugin install aws/iam /absolute/path/to/iam-provider
 ```
 
-Providers installed without a flag use the unchanged v1 command line. For a
-provider implementing [metadata negotiation](PROTOCOL.md#provider-protocol-v2):
+Installation runs the provider to [negotiate v2](PROTOCOL.md#provider-protocol-v2).
+Use trusted binaries. Reinstall any v1 or unversioned entry with a v2 provider;
+`--negotiate` is no longer needed or accepted. A failed handshake leaves the
+previous registration intact.
 
-```console
-fusion plugin install vendor/resource /absolute/path/to/provider --negotiate
-```
-
-This runs the binary, verifies its selected protocol and capabilities, then
-records the selection. Existing AWS binaries do not acquire v2 capabilities by
-upgrading the engine. Use ordinary installation unless the provider supports
-negotiation. Back up state before migrating; older engines cannot read schema 2.
+**Breaking change:** Only schema 3 snapshots with v2 resources are supported.
+Back up state before upgrading. If rejected, preserve the original state and use
+a compatible engine to inspect it. Do not delete state or edit version numbers.
+See [state and recovery](STATE.md#provider-state-and-recovery-locks).
 
 ## Usage
 
@@ -80,9 +79,9 @@ output from a previously deployed `network` stack in the same backend:
 Use `retain_on_delete` instead to remove the resource from tracking without
 deleting it. These are mutually exclusive. To disable a guard, leave the resource
 in the manifest, remove its guard, review the plan and explicitly apply with
-`--allow-unprotect` before removing or replacing it. The existing AWS model does
-not expose these engine fields directly; emit an extended stamp in your config
-program or use a manifest adapter. See [the manifest contract](PROTOCOL.md).
+`--allow-unprotect` before removing or replacing it. AWS model v0.11.1 offers `stamp_protected` and
+`stamp_retained` for these guards. S3 expiration rules do not protect buckets.
+See [the manifest contract](PROTOCOL.md).
 
 ### Using v2 providers
 

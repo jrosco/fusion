@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6 planned.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A implemented on `refactor/phase-6a`, pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,7 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**Planned, not started.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A pending review; 6B–6E planned.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 
@@ -1504,9 +1504,11 @@ The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecy
 
 ### 6A — Simplify the engine (`fusion`)
 
-- [ ] Require provider protocol v2. Remove v1 dispatch and fallback; retain negotiation and report unsupported versions clearly.
-- [ ] Write schema 3 for every new snapshot, including empty stacks. Define the supported read versions explicitly and reject unsupported snapshots with recovery guidance.
-- [ ] Replace legacy success fixtures with v2 fixtures and rejection tests. Verify failed negotiation or state decoding causes no provider mutations or state replacement.
+- [x] Require provider protocol v2. Remove v1 dispatch and fallback; retain negotiation and report unsupported versions clearly.
+- [x] Write schema 3 for every new snapshot, including empty stacks. Define the supported read versions explicitly and reject unsupported snapshots with recovery guidance.
+- [x] Replace legacy success fixtures with v2 fixtures and rejection tests. Verify failed negotiation or state decoding causes no provider mutations or state replacement.
+
+Only schema 3 with explicit protocol 2 resource records is supported. There is no automatic state migration. See [state upgrade guidance](STATE.md#provider-state-and-recovery-locks).
 
 ### 6B — Share configuration models (`fusion`)
 

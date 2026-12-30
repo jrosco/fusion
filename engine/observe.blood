@@ -11,7 +11,7 @@ priv fn observe_stack(goal: Goal, current: [Resource], approval: Approval) -> Ve
         let config = std.json.encode(ImportRequest { id: id.clone() })
         let lookup = Resource { provider: provider.clone(), id: id.clone(), config }
         let info = metadata(lookup)?
-        if info.protocol != 2 || !supports(info, "import") {
+        if !supports(info, "import") {
             fail Error { kind: .Provider, message: "$provider does not support v2 import" }
         }
         let request = Resource { protocol: 2, ..lookup }
@@ -34,13 +34,11 @@ priv fn observe_stack(goal: Goal, current: [Resource], approval: Approval) -> Ve
     let next: Vec<Resource> = []
     let changed = false
     for old in current {
-        let info = metadata(old)?
-        if info.protocol != 2 { fail Error { kind: .Provider, message: "refresh requires v2 for ${old.id}" } }
-        let lookup = Resource { protocol: 2, ..old.clone() }
-        let response = Client.request(lookup, "read", old.config, .None)?
+        let _ = metadata(old)?
+        let response = Client.request(old, "read", old.config, .None)?
         if response.exists != .Some(true) { fail Error { kind: .Provider, message: "${old.id} missing; use plan to review recreation" } }
         let resource = Resource {
-            config: observed_config(response, old.id)?, outputs: attributes(response, old.id)?, ..lookup
+            config: observed_config(response, old.id)?, outputs: attributes(response, old.id)?, ..old.clone()
         }
         if resource != old {
             changed = true

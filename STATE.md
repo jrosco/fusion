@@ -101,16 +101,19 @@ on a reachable origin are different from network or authentication errors.
 
 ## Provider state and recovery locks
 
-A snapshot with active lifecycle guards or cross-stack pins uses **schema 3**.
-Otherwise v2 resources require schema 2, and v1-only stacks use schema 1.
-All three are readable by this engine. Each v2 resource stores `protocol: 2`
-and `outputs`, an array of
-public name/value strings. These are state fields, not config inputs. Avoid
-running older engines on a migrated stack. An ordinary v1 install cannot manage
-an existing v2 resource. Restore a compatible provider instead of editing state.
+All snapshots, including empty stacks and partial checkpoints, use **schema 3**.
+Every stored resource must declare `protocol: 2`. `outputs` contains public
+name/value strings. Neither field belongs in the desired manifest.
+
+This is a pre-1.0 breaking change, not a migration. Back up state and check the
+current snapshot and any rollback targets before switching engines. Schema 1,
+schema 2, unknown schemas and missing or incompatible resource protocols are
+rejected. Preserve the state and inspect it with a compatible engine. Never
+reset HEAD, delete state or relabel a snapshot to bypass validation. Reinstalling
+a provider does not upgrade a snapshot.
 
 Import and refresh lock and publish just like apply. Refresh is all-or-nothing:
-a missing object, failed read or v1 resource aborts before committing the new
+a missing object, failed read or incompatible resource aborts before committing the new
 snapshot. A replacement checkpoints the deletion before attempting creation.
 If creation fails, inspect the partial state and re-plan. Rollback observes the
 target resources again and writes a new snapshot if their outputs have changed.

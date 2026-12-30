@@ -44,56 +44,26 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
             else if old.lifecycle != r.lifecycle { preview.push("~ lifecycle: ${r.id}\n") }
         }
         let lookup = tracked ?? r.clone()
-        let info = metadata(lookup)?
-        if info.protocol < r.protocol { fail Error { kind: .Provider, message: "cannot downgrade ${r.id}" } }
-        if info.protocol == 2 {
-            let change = plan_observed(r, tracked)?
-            for digest in change.observations { observations.push(digest.clone()) }
-            for step in change.steps {
-                if step.action is .ReplaceOld {
-                    if lookup.lifecycle != (Lifecycle {}) || r.lifecycle != (Lifecycle {}) {
-                        fail Error { kind: .Validation, message: "lifecycle rule blocks replacement of ${r.id}" }
-                    }
-                    for dependent in current {
-                        for dependency in dependent.depends_on {
-                            if dependency == r.id {
-                                fail Error { kind: .Validation, message: "cannot replace ${r.id} while ${dependent.id} depends on it" }
-                            }
+        let _ = metadata(lookup)?
+        let change = plan_observed(r, tracked)?
+        for digest in change.observations { observations.push(digest.clone()) }
+        for step in change.steps {
+            if step.action is .ReplaceOld {
+                if lookup.lifecycle != (Lifecycle {}) || r.lifecycle != (Lifecycle {}) {
+                    fail Error { kind: .Validation, message: "lifecycle rule blocks replacement of ${r.id}" }
+                }
+                for dependent in current {
+                    for dependency in dependent.depends_on {
+                        if dependency == r.id {
+                            fail Error { kind: .Validation, message: "cannot replace ${r.id} while ${dependent.id} depends on it" }
                         }
                     }
                 }
-                steps.push(step.clone())
             }
-            preview.push(change.preview)
-            if change.importing { importing = true }
-            continue
+            steps.push(step.clone())
         }
-        let previous: Option<str> = .None
-        let adopting = false
-        let needed = true
-        match tracked {
-            .None => {
-                if provider_exists(r)? {
-                    importing = true
-                    adopting = true
-                    preview.push("! import ")
-                } else { preview.push("+ ") }
-                preview.push("${r.provider}:${r.id}\n${describe_params(r.config)}")
-            },
-            .Some(old) => {
-                if !provider_exists(old)? {
-                    preview.push("! drift ${r.provider}:${r.id} missing; recreate\n${describe_params(r.config)}")
-                } else if old.config == r.config && old != r {
-                    steps.push(Operation { resource: r.clone(), action: .Refresh })
-                    preview.push("~ refresh ${r.provider}:${r.id} (state only)\n")
-                    needed = false
-                } else if old != r {
-                    previous = .Some(old.config.clone())
-                    preview.push("~ ${r.provider}:${r.id}\n${diff_config(old.config, r.config)}")
-                } else { needed = false }
-            },
-        }
-        if needed { steps.push(Operation { resource: r.clone(), action: .Apply { previous }, adopting }) }
+        preview.push(change.preview)
+        if change.importing { importing = true }
     }
     let index = current.len()
     while index > 0 {
@@ -109,9 +79,8 @@ priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs
                 continue
             }
             preview.push("- ${r.provider}:${r.id}\n${describe_params(r.config)}")
-            let info = metadata(r)?
-            let removed = Resource { protocol: info.protocol, ..r.clone() }
-            steps.push(Operation { resource: removed, action: .Delete })
+            let _ = metadata(r)?
+            steps.push(Operation { resource: r.clone(), action: .Delete })
         }
     }
     if steps.len() == 0 { preview.push("no changes — state matches config\n") }

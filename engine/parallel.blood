@@ -35,11 +35,9 @@ priv fn execute_one(step: Operation) -> Completion needs { Client } fails { Erro
         .Apply { previous } => {
             let response = provider_apply(r, previous)?
             out.push(response.output)
-            let outputs: Vec<Attribute> = if r.protocol == 2 {
-                attributes(response, r.id) catch {
-                    Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
-                }
-            } else { [] }
+            let outputs = attributes(response, r.id) catch {
+                Error { message, .. } => fail Error { kind: .Recovery, message: "apply succeeded but $message" },
+            }
             .Some(Resource { outputs, ..r.clone() })
         },
     }

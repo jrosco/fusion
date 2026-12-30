@@ -8,9 +8,7 @@ import time
 
 root = Path(os.environ['CLOUD'])
 if sys.argv[1] != 'metadata':
-    legacy = sys.argv[1] != 'v2'
-    if not legacy:
-        sys.argv.pop(1)
+    assert sys.argv.pop(1) == 'v2'
 operation = sys.argv[1]
 with (root/'v2.calls').open('a') as log:
     print(operation, file=log)
@@ -28,16 +26,13 @@ if os.getenv('TRANSIENT') == operation and (root/'v2.calls').read_text().splitli
 if os.getenv('ERROR_OP') == operation:
     reply(ok=False, error=dict(code='Busy', message='try later', retryable=True))
 if operation == 'metadata':
-    assert 2 in json.loads(sys.argv[2])['protocols']
+    assert json.loads(sys.argv[2])['protocols'] == [2]
     if os.getenv('VERSION') == '1':
         reply(protocol=1, capabilities=['exists','apply','destroy'])
     caps = ['read', 'plan', 'apply', 'destroy', 'import']
     if os.getenv('OMIT'):
         caps.remove(os.environ['OMIT'])
     reply(protocol=int(os.getenv('VERSION', '2')), capabilities=caps)
-if legacy:
-    assert operation in ('exists','apply','destroy')
-    reply(protocol=1, exists=False)
 if os.getenv('WRONG') == operation:
     reply(protocol=1)
 config = json.loads(sys.argv[2])
@@ -72,6 +67,17 @@ if operation == 'plan':
                 reply(ok=False,error=dict(code='Conflict',message='occupied',retryable=False))
             action = 'replace'
     reply(action=os.getenv('ACTION', action))
+if operation in ('apply', 'destroy'):
+    with (root/'calls').open('a') as log:
+        print(operation, name, file=log)
+    if os.getenv('TRACE'):
+        for event in ('start','finish'):
+            with (root/'events').open('a') as events:
+                print(event,name,file=events)
+            if event == 'start':
+                time.sleep(0.25)
+    if os.getenv('FAIL') == operation + ':' + name:
+        reply(ok=False,error=dict(code='Failed',message='forced failure',retryable=False))
 if operation == 'apply':
     if len(sys.argv) == 4:
         assert json.loads(sys.argv[3]) == json.loads(path.read_text())

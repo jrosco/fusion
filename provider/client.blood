@@ -7,22 +7,10 @@ priv shareable service Client {
 priv fn run_provider(path: str, resource: Resource, operation: str, config: str, previous: Option<str>) -> Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
-    if operation == "metadata" {
-        if plugin.protocol == 1 { return Response { ok: true, protocol: 1 } }
-        if plugin.protocol != 2 { fail Error { kind: .Provider, message: "unsupported installed protocol" } }
-        return negotiate(provider, plugin.bin, .Pinned)?
-    }
+    if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
+    if operation == "metadata" { return negotiate(provider, plugin.bin)? }
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
     invoke(plugin, operation, config, previous)?
-}
-
-priv fn provider_exists(r: Resource) -> bool needs { Client } fails { Error } {
-    let response = Client.request(r, "exists", r.config, .None)?
-    if !response.ok { fail Error { kind: .Provider, message: response.why } }
-    match response.exists {
-        .Some(value) => value,
-        .None => fail Error { kind: .Provider, message: "${r.provider} omitted exists for ${r.id}" },
-    }
 }
 
 priv fn provider_apply(r: Resource, previous: Option<str>) -> Response needs { Client } fails { Error } {
@@ -37,9 +25,7 @@ priv fn provider_destroy(r: Resource) -> str needs { Client } fails { Error } {
 
 priv fn metadata(resource: Resource) -> Response needs { Client } fails { Error } {
     let info = Client.request(resource, "metadata", "{}", .None)?
-    if info.protocol < resource.protocol {
-        fail Error { kind: .Provider, message: "${resource.provider} requires protocol ${resource.protocol} for ${resource.id}" }
-    }
+    if info.protocol != 2 { fail Error { kind: .Provider, message: "${resource.provider} requires protocol 2" } }
     info
 }
 

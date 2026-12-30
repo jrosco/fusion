@@ -170,73 +170,25 @@ fusion plan ./fusion-config
 
 ---
 
-## 5. Plugin contract (v1)
+## 5. Plugin contract
 
-A plugin is a standalone executable that speaks a three-op protocol. **One binary per
-resource kind** — `provider` is `<vendor>/<resource>` (e.g. `aws/s3`, `aws/iam`), and each
-resolution maps to its own binary, so an app that only uses S3 never loads the IAM binary.
-It receives the op
-and the resource's `config` **as argv arguments** (not stdin) and answers with **one
-JSON line on stdout**.
+A plugin is a standalone executable registered by provider ID (e.g. `aws/s3`).
+Pass arguments via argv and return one JSON line on stdout. Keep credentials
+out of configuration and state. `read`, `plan`, `metadata` and `import` must
+not change infrastructure. `apply` and `destroy` must be idempotent.
 
-```
-<plugin> <op> <config-json> [<previous-config-json>]
-```
+### Provider protocol v2
 
-`<op>` is one of `exists`, `apply`, `destroy`. `<config-json>` is the `config` field
-from `Stamped` (the JSON-encoded resource body). For `apply`, the engine also passes
-`<previous-config-json>` — the resource's config from the last applied snapshot — so the
-provider can apply only the sub-resources that changed (diff-aware apply). It is absent
-on the first apply of a resource.
-
-**Response** — one line, this shape (all fields optional, defaults shown):
-
-```json
-{ "ok": true, "exists": false, "output": "", "why": "" }
-```
-
-| Op | Read/write | Success response |
-|---|---|---|
-| `exists` | read-only (a HEAD, never creates) | `{"ok":true,"exists":<bool>}` |
-| `apply` | idempotent reconcile to `config` | `{"ok":true,"output":"<human summary>"}` |
-| `destroy` | delete the resource | `{"ok":true,"output":"<human summary>"}` |
-
-On any failure, return `{"ok":false,"why":"<reason>"}` — the engine surfaces `why`
-verbatim. Never exit non-zero with a message hidden on stderr: the engine maps non-zero
-exits and non-JSON stdout to opaque errors, so put the explanation in the JSON.
-
-**Writer's contract:**
-
-- `apply` must be **idempotent** — running twice is running once. Create-if-missing,
-  then set each configured sub-resource.
-- `exists` must be **free of side effects**. The engine uses it for drift checks and
-  import detection, so it must not create, modify, or fail on "not found" (404 = `exists:false`).
-- `destroy` must be idempotent too (deleting an already-gone resource is success).
-- Credentials come from the environment / standard locations (`~/.aws/credentials`,
-  env vars). **Never** bake them into configs or state.
-
-**Discovery.** Plugins are registered by name in the manifest (see §8); the engine looks
-up `provider` → binary path there and spawns it per op.
-
----
-
-## Provider protocol v2
-
-### Installation and compatibility
-
-`fusion plugin install NAME PATH` assumes v1 and never probes the executable.
-Old registry entries without `protocol` are v1. Add `--negotiate` at the end to
-invoke `PATH metadata '{"protocols":[2,1]}'`. Return one JSON object on stdout:
+`fusion plugin install NAME PATH` runs `PATH metadata '{"protocols":[2]}'`.
+The same handshake runs before planning. Only v2 is supported. Example reply:
 
 ```json
 {"ok":true,"protocol":2,"capabilities":["read","plan","apply","destroy","import"]}
 ```
 
-Select an offered version. For v2 the first four capabilities are mandatory;
-`import` is optional. An explicit v1 selection requires `exists`, `apply` and
-`destroy`. Missing or incompatible declarations fail without replacing the old
-installation. Before planning work with a v2 plugin Fusion requests metadata
-again with `{"protocols":[2]}`. It will not silently fall back to v1.
+The first four capabilities are mandatory; `import` is optional. A failed
+handshake does not replace the previous registration. Reinstall legacy or
+unversioned entries with a v2 binary. There is no fallback to v1.
 
 ### Calls
 
@@ -283,7 +235,7 @@ Report a known rejection with exit status zero and a structured response:
 Only retryable v2 errors from `metadata`, `read`, `plan` and `import` are
 retried, at most twice, after 100 ms and 200 ms. No automatic mutation retries.
 Set `provider_timeout_ms` in `fusion.json` (default 120000, range 1–3600000)
-for each provider subprocess, including v1. This is not a whole-plan timeout.
+for each provider subprocess. This is not a whole-plan timeout.
 Use a nonzero exit for unknown mutation outcomes, not a known rejection;
 see [recovery locks](STATE.md#provider-state-and-recovery-locks).
 
@@ -302,7 +254,7 @@ fusion apply [stack] [config-bin] [--plan FILE] [--parallelism N]
 fusion destroy <stack> [--auto-apply]
 fusion show <stack> [hash]                       # current state + rollback history
 fusion rollback <stack> [hash]                   # reconcile to an earlier snapshot
-fusion plugin install <name> <binary-path> [--negotiate]
+fusion plugin install <name> <binary-path>
 fusion import <stack> <provider> <id> [--auto-import]
 fusion refresh <stack> [--auto-apply]
 fusion outputs <stack>
@@ -339,8 +291,7 @@ account identity. Use a new plan after changing credentials or environment.
 
 `apply --plan FILE` re-runs the config, observes resources and compares the
 reconstructed operations under the stack lock. It rejects altered, expired,
-wrong-stack or stale plans before mutation. V1 observations are existence-only;
-v2 supports live properties. File plans bind to the working directory and Git
+wrong-stack or stale plans before mutation. File plans bind to the working directory and Git
 plans to the origin URL. Use explicit executable paths and the same Linux/WSL
 engine build (`/proc/self/exe`). The 24-hour expiry and checksum detect mistakes,
 not malicious edits. This is not a portable standalone deployment bundle.
@@ -348,7 +299,7 @@ not malicious edits. This is not a portable standalone deployment bundle.
 ## 7. Import (taking control of pre-existing resources)
 
 On `apply`, if a resource is in the config but **not in state yet** and **already exists
-in the cloud** (detected via `exists`), the engine flags it as an import — adopting
+in the cloud** (detected via `v2 read`), the engine flags it as an import — adopting
 someone else's resource — and asks before writing it to state. `--auto-import` adopts
 without asking. A `no` answer aborts; the resource is left unmanaged.
 
@@ -367,8 +318,8 @@ See [STATE.md](STATE.md) for locking, publication, retention and recovery.
 name → binary path:
 
 ```json
-[ { "name": "aws/s3",  "bin": "/home/me/fusion-provider-aws/s3-provider" },
-  { "name": "aws/iam", "bin": "/home/me/fusion-provider-aws/iam-provider" } ]
+[ { "name": "aws/s3",  "bin": "/home/me/fusion-provider-aws/s3-provider", "protocol": 2 },
+  { "name": "aws/iam", "bin": "/home/me/fusion-provider-aws/iam-provider", "protocol": 2 } ]
 ```
 
 ---
@@ -378,11 +329,10 @@ name → binary path:
 1. **Declare** resources as typed values (`model.Resource.<Kind> { … }`); `@derive(std.Json)`.
 2. **Emit** named stacks containing `{id, provider, config, depends_on}` where `config` is `std.json.encode(Resource)`.
 3. **Implement** one plugin binary per resource kind (`provider` = `<vendor>/<resource>`, e.g.
-   `aws/s3`), answering `exists` / `apply` / `destroy` on `<op> <config-json>`, one JSON
-   line back: `{ok, exists, output, why}`.
-4. **Diffs are automatic** — the engine does them from the JSON `config`. Do nothing.
+   `aws/s3`), implementing the v2 metadata handshake and operations in §5.
+4. **Plan from observations** — the provider compares desired and live properties.
 5. **State is a record, not a source of truth.** Config leads; engine follows.
-6. **Idempotent apply, read-only exists, side-effect-free.** Credentials out of the wire.
+6. **Idempotent writes, side-effect-free reads.** Credentials out of the wire.
 
 If you can follow those six rules, you can build a config or a plugin that works with the
 engine exactly the same as the built-in AWS/S3 one.
