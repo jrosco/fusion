@@ -1,0 +1,155 @@
+namespace fusion_engine
+
+priv struct Endpoint {
+    backend: StateBackend,
+    identity: str,
+    git_format: str = "",
+}
+
+@derive(std.Json, Eq)
+priv struct Translation {
+    stack: str,
+    source: str,
+    destination: str,
+}
+
+@derive(std.Json, Eq)
+priv struct TransferPlan {
+    source: str,
+    destination: str,
+    heads: Vec<SourcePin>,
+    mapping: Vec<Translation>,
+}
+
+priv struct Original {
+    key: SourcePin,
+    snapshot: Snapshot,
+    raw: str,
+}
+
+priv struct Transfer {
+    plan: TransferPlan,
+    bodies: Vec<str>,
+}
+
+priv fn snapshot_id(endpoint: Endpoint, body: str) -> str {
+    if endpoint.git_format.is_empty() { return sha256_hex(body) }
+    // Git object ids hash a typed header and NUL before the exact payload.
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("blob ${body.len()}")
+    bytes.push_str("\x00")
+    bytes.push_str(body)
+    if endpoint.git_format == "sha1" { return std.text.to_hex(std.crypto.sha1(bytes.view_of()).to_vec()) }
+    sha256_hex(bytes.view_of())
+}
+
+priv fn check_id(endpoint: Endpoint, id: str) fails { Error } {
+    let width: u64 = if endpoint.git_format == "sha1" { 40 } else { 64 }
+    let invalid = Error { message: "invalid transfer snapshot identifier" }
+    if id.len() != width { fail invalid }
+    for i in 0..width {
+        let b = id.byte(i)
+        if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { fail invalid }
+    }
+}
+
+priv fn translate(mapping: [Translation], key: SourcePin) -> Option<str> {
+    for item in mapping {
+        if item.stack == key.stack && item.source == key.head { return .Some(item.destination.clone()) }
+    }
+    .None
+}
+
+// A record becomes ready only when its parent and every exact producer pin
+// have a destination ID. Never upgrade a historical pin to the producer tip.
+priv fn rewrite_record(item: Original, mapping: [Translation]) -> Option<str> {
+    let snapshot = item.snapshot.clone()
+    let parent = snapshot.parent.clone()
+    if !parent.is_empty() {
+        let key = SourcePin { stack: item.key.stack.clone(), head: parent.clone() }
+        let .Some(id) = translate(mapping, key) else { return .None }
+        parent = id
+    }
+    let resources: Vec<Resource> = []
+    for r in snapshot.stack {
+        let pins: Vec<SourcePin> = []
+        for pin in r.sources {
+            let .Some(id) = translate(mapping, pin) else { return .None }
+            pins.push(SourcePin { stack: pin.stack.clone(), head: id })
+        }
+        resources.push(Resource { sources: pins, ..r.clone() })
+    }
+    let updated = Snapshot { schema: snapshot.schema, parent, stack: resources }
+    if updated == snapshot { return .Some(item.raw.clone()) }
+    .Some(std.json.encode(updated))
+}
+
+priv fn history(source: Endpoint, heads: [SourcePin]) -> Vec<Original> needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let all: Vec<Original> = []
+    for tip in heads {
+        let chain: Vec<Original> = []
+        let id = tip.head.clone()
+        while !id.is_empty() {
+            check_id(source, id)?
+            for seen in chain { if seen.key.head == id { fail Error { message: "cycle in source history" } } }
+            let raw = backend_read_blob(source.backend, tip.stack, id)?
+            if snapshot_id(source, raw) != id { fail Error { message: "source snapshot content mismatch" } }
+            let snap: Snapshot = std.json.decode(raw) catch { std.json.Bad => fail Error { message: "invalid transfer snapshot" } }
+            if snap.schema == 2 && id != tip.head {
+                // Preserve historical schema-2 records byte for byte, never
+                // promote them into normal execution or silently upgrade them.
+                let _ = migration_resources(raw)?
+            } else { validate_snapshot(snap)? }
+            let _ = order_resources(snap.stack)?
+            // Refuse lossy round trips (including unfamiliar metadata).
+            let json = std.json.Value.parse(raw) catch { std.json.Bad => fail Error { message: "invalid snapshot" } }
+            if snap.schema == 3 && std.json.encode(json) != std.json.encode(snap) { fail Error { message: "noncanonical snapshot; preserve and inspect before transfer" } }
+            for r in snap.stack {
+                for pin in r.sources {
+                    let known = false
+                    for producer in heads {
+                        if producer.stack == pin.stack {
+                            known = true
+                            if id == tip.head && producer.head != pin.head { fail Error { message: "stale active producer pin" } }
+                        }
+                    }
+                    if !known { fail Error { message: "incomplete transfer inventory" } }
+                }
+            }
+            let key = SourcePin { stack: tip.stack.clone(), head: id.clone() }
+            id = snap.parent.clone()
+            chain.push(Original { key, snapshot: snap, raw })
+        }
+        for i in 0..chain.len() { all.push(chain[chain.len() - 1 - i].clone()) }
+    }
+    all
+}
+
+priv fn build_transfer(source: Endpoint, destination: Endpoint, heads: [SourcePin]) -> Transfer needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let records = history(source, heads)?
+    let mapping: Vec<Translation> = []
+    let bodies: Vec<str> = []
+    while mapping.len() < records.len() {
+        let before = mapping.len()
+        for item in records {
+            if translate(mapping, item.key) is .Some { continue }
+            if rewrite_record(item, mapping) is .Some(body) {
+                if item.snapshot.schema != 3 && body != item.raw {
+                    fail Error { message: "cannot translate legacy parent without rewriting historical state" }
+                }
+                if destination.backend is .External(store) {
+                    let guard = fusion_backend_protocol.Guard { owner: "preview", revision: "preview" }
+                    let operation = external_write(store, item.key.stack, guard, body)
+                    if std.json.encode(fusion_backend_protocol.Request { protocol: 1, operation }).len() > 1048576 {
+                        fail Error { message: "snapshot exceeds external transfer limit" }
+                    }
+                }
+                mapping.push(Translation { stack: item.key.stack.clone(), source: item.key.head.clone(), destination: snapshot_id(destination, body) })
+                bodies.push(body)
+            }
+        }
+        if mapping.len() == before { fail Error { message: "cycle or missing historical producer snapshot" } }
+    }
+    let plan = TransferPlan { source: source.identity.clone(), destination: destination.identity.clone(), heads: heads.to_vec(), mapping }
+    Transfer { plan, bodies }
+}

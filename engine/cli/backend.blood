@@ -59,6 +59,7 @@ priv fn open_store(config: Config, name: str) -> Store needs { std.sys.Fs, std.s
 }
 
 priv fn backend_command(args: [str], config: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    if args.len() >= 2 && args[1] == "migrate" { return transfer_command(args, config)? }
     let entries = backend_entries()?
     if args.len() == 4 && args[1] == "install" {
         if !profile_name(args[2]) || !args[3].starts_with("/") { fail Error { message: "expected backend type and absolute executable path" } }

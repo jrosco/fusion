@@ -78,6 +78,8 @@ fusion show dev [snapshot-id]
 fusion rollback dev [snapshot-id]
 ```
 
+See [moving state between backends](STATE.md#moving-state-between-backends-sb-07) for `fusion backend migrate`, dry runs, maintenance requirements and recovery. This is not a schema upgrade or an automatic cutover.
+
 ### Review and apply a saved plan
 
 ```sh
@@ -226,6 +228,7 @@ blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.s
 python3 tests/backend_transport.py
 python3 tests/backend_sdk.py
 python3 tests/backend_contract.py
+python3 tests/backend_transfer.py
 python3 tests/offline.py
 ```
 

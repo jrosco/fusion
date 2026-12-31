@@ -1341,4 +1341,20 @@ class Engine(unittest.TestCase):
         finally:
             db.close()
 
+    def test_backend_transfer_saved_plan(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.apply()
+        self.desired(P)
+        self.save_plan()
+        calls = self.calls()
+        self.script('config', '#!/bin/sh\ntouch config-ran; exit 1\n')
+        self.cli('backend','migrate','dev','--from','lab','--to','file','--inventory','dev')
+        self.assertFalse((self.root/'config-ran').exists())
+        self.script('config', '#!/bin/sh\ncat desired\n')
+        self.assertIn('resources (2)', self.cli('show','dev','--state-backend','file'))
+        err = self.cli('apply','dev','--plan','deploy.fplan','--state-backend','file','--auto-apply',ok=False)
+        self.assertIn('stale', err)
+        self.assertEqual(self.calls(), calls)
+
 unittest.main()
