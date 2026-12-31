@@ -1,6 +1,8 @@
 # Fusion Provider Sessions Implementation Plan
 
-**Status:** Revised proposal, not implemented. Reviewed against Fusion `main` at `7519f04`. This replaces the service-specific draft. The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
+[Current tracker](../REVIEW-GPT-6.3-astra.md) · [Planning conventions](README.md)
+
+**Status:** PS-01 and PS-02 authorized as separate milestones in [PR #18](https://github.com/jrosco/fusion/pull/18), not implemented. PS-03–11 gated on evidence and a further maintainer decision. Reviewed against Fusion `main` at `7519f04`. This replaces the service-specific draft. The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
 
 **Goal:** Reduce repeated process startup without changing what gets planned, applied, checkpointed or recovered. A provider author should be able to implement either transport from the published wire contract alone.
 
@@ -150,7 +152,7 @@ Validate types, enum values and positive bounded limits; settle maxima from the 
 
 ## 4. Implementation sequence and acceptance gates
 
-Each item is a reviewable milestone, not authorization to implement. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record verified milestones in `REVIEW-GPT-6.3-astra.md`. New filenames below are proposed.
+Only PS-01 and PS-02 are authorized. Merging this design does not authorize later work. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record milestone evidence here; update the root index when the decision changes. New filenames below are proposed.
 
 ### PS-01 — Baseline and benchmark harness
 - [ ] Add `tests/session_benchmark.py` using temporary HOME, mock providers, fresh per-sample storage and real CLI calls. Record process starts separately from operations, retries, installation and approvals. Fail on incorrect replies, changed results or nonzero exits.
@@ -211,4 +213,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next decision:** authorize PS-01/02 separately, inspect the benchmark and decide whether to fund PS-03 onward. No 1.0 dependency, release date or automatic rollout is implied.
+**Next decision:** compare PS-01 with PS-02 and decide whether the measured residual cost justifies PS-03 onward. No 1.0 dependency, release date or automatic rollout is implied.
