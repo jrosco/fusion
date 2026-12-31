@@ -1,0 +1,25 @@
+namespace fusion_protocol
+
+// Optional extension, separate so existing exhaustive Request matches still build.
+pub fn schema_arguments() -> Vec<str> { ["v2", "schema"] }
+
+pub fn is_schema_request(args: [str]) -> bool {
+    args.len() == 2 && args[0] == "v2" && args[1] == "schema"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SchemaResponse {
+    protocol: u64,
+    ok: bool,
+    @std.Json(raw)
+    schema: str,
+}
+
+pub fn schema_document(body: str) -> Option<str> {
+    let reply: SchemaResponse = std.json.decode(body) catch { std.json.Bad => return .None }
+    if !reply.ok || reply.protocol != 2 { return .None }
+    let document = std.json.Value.parse(reply.schema) catch { std.json.Bad => return .None }
+    if !document.is_object() { return .None }
+    .Some(std.json.encode(document))
+}

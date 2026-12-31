@@ -4,15 +4,22 @@ A shareable, schema-agnostic infrastructure-as-code engine.
 
 Resources are opaque `{id, provider, config, depends_on}` records, diffs are by `id`, and all cloud
 work is delegated to installed **provider plugins** — standalone binaries spoken to over a
-JSON protocol over stdio. The engine has no idea what a "bucket" is.
+JSON protocol using argv and stdout. The engine has no idea what a "bucket" is.
 
 Apply, destroy and rollback share one planner and executor. Each successful
 provider operation is checkpointed. Read [state and recovery](STATE.md) before
 using Git state or recovering an interrupted deployment.
 
-> **Building a config or a plugin?** Start with the **[Protocol & Contract](PROTOCOL.md)** —
-> the one spec that defines the resource model, the wire format, the plugin protocol, and the
-> state rules.
+## Start here
+
+| I want to… | Guide |
+|---|---|
+| Try Fusion without AWS | [Local file walkthrough](docs/getting-started.md) |
+| Declare infrastructure in my language | [Write a config](docs/configs.md) |
+| Add a cloud service | [Write a provider](docs/providers.md) |
+| Implement storage | [Backend v1](BACKEND_PROTOCOL.md) |
+| Look up exact arguments and replies | [Protocol reference](PROTOCOL.md#calls) |
+| Diagnose unexpected results | [Troubleshooting](docs/troubleshooting.md) |
 
 ## Design principles
 
@@ -224,12 +231,14 @@ Place Blood tests beside the code they exercise. Run `blood test --list` to chec
 
 ```sh
 blood check && blood test
-blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate --entry fusion_backend_protocol.parse_request --entry fusion_backend_protocol.parse_response --entry fusion_backend_protocol.negotiate
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate --entry fusion_protocol.is_schema_request --entry fusion_backend_protocol.parse_request --entry fusion_backend_protocol.parse_response --entry fusion_backend_protocol.negotiate
 python3 tests/backend_transport.py
 python3 tests/backend_sdk.py
 python3 tests/backend_contract.py
 python3 tests/backend_transfer.py
 python3 tests/offline.py
+# Additional schema and CLI checks (Python jsonschema 4.x):
+python3 tests/public_protocol.py
 ```
 
 The integration suite builds its own binary and uses disposable HOME directories,

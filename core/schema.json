@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jrosco/fusion/main/core/schema.json",
+  "title": "Fusion Stack Manifest",
+  "description": "Structural checks for config stdout. Fusion validates graphs and reference syntax separately. Defaults are annotations.",
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/stack"
+  },
+  "$defs": {
+    "stack": {
+      "type": "object",
+      "required": [
+        "name",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Non-empty stack name (e.g. 'dev', 'prod')."
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "required": [
+        "id",
+        "provider",
+        "config"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique logical ID within the stack (e.g. 'bucket:my-bucket')."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider name registered in ~/.fusion/plugins/manifest.json (e.g. 'aws/s3')."
+        },
+        "config": {
+          "type": "string",
+          "description": "Double-encoded JSON: an outer JSON string whose value is another JSON object (the provider payload).",
+          "minLength": 1,
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object"
+          }
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Explicit resource IDs this resource must be applied after."
+        },
+        "lifecycle": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {
+            "prevent_destroy": false,
+            "retain_on_delete": false
+          },
+          "properties": {
+            "prevent_destroy": {
+              "type": "boolean",
+              "default": false,
+              "description": "Refuse any plan that would delete or replace this resource."
+            },
+            "retain_on_delete": {
+              "type": "boolean",
+              "default": false,
+              "description": "Forget from state without calling the provider to destroy."
+            }
+          },
+          "not": {
+            "required": [
+              "prevent_destroy",
+              "retain_on_delete"
+            ],
+            "properties": {
+              "prevent_destroy": {
+                "const": true
+              },
+              "retain_on_delete": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -7,8 +7,12 @@ priv struct Producer {
 
 // Read each stack once per resolution. Traverse persisted edges too, so updating
 // a producer cannot introduce a cycle through an already deployed consumer.
+priv fn invalid_source_name(name: str) -> bool {
+    name.is_empty() || name == "." || name.contains("..") || name.contains("/") || name.contains("\\") || name.contains(":")
+}
+
 priv fn load_producer(backend: StateBackend, name: str, path: [str], mut cache: Vec<Producer>) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    if name.is_empty() || name == "." || name.contains("..") || name.contains("/") || name.contains("\\") || name.contains(":") {
+    if invalid_source_name(name) {
         fail Error { kind: .Validation, message: "invalid source stack" }
     }
     for ancestor in path {

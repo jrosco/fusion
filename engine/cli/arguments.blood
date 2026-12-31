@@ -107,6 +107,9 @@ priv fn config_of(args: [str]) -> str {
 priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
+    u.push("  fusion config validate <config-bin>    check manifests without state or providers\n")
+    u.push("  fusion plugin test <path>              check metadata without installing\n")
+    u.push("  fusion plugin schema <name>            print an advertised payload schema\n")
     u.push("  fusion backend migrate <stack>|--all --from <source> --to <destination> [--inventory a,b] [--dry-run|--resume]\n")
     u.push("  fusion backend install <type> <absolute-path> | list | info <type> | validate <profile> | init/status <profile> <stack>\n")
     u.push("  fusion init <backend>                  configure state backend (file, git or profile); writes fusion.json\n")
@@ -140,7 +143,15 @@ priv fn usage() -> str {
 
 priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
-        let options = parse_options(std.os.args())?
+        let raw = std.os.args()
+        if raw.len() >= 2 && ((raw[0] == "config" && raw[1] == "validate") ||
+            (raw[0] == "plugin" && (raw[1] == "test" || raw[1] == "schema"))) {
+            if raw.len() != 3 || raw[2].starts_with("-") { fail Error { kind: .Validation, message: "expected exactly one path or plugin name" } }
+            let result = inspect_contract(raw[1], raw[2])?
+            std.sys.Stdio.write_out(result)?
+            return 0
+        }
+        let options = parse_options(raw)?
         let args = options.args.clone()
         let config = read_engine_config()?
         let selected = options.backend ?? config.backend.clone()
