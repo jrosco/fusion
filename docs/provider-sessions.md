@@ -1,0 +1,214 @@
+# Fusion Provider Sessions Implementation Plan
+
+**Status:** Revised proposal, not implemented. Reviewed against Fusion `main` at `7519f04`. This replaces the service-specific draft. The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
+
+**Goal:** Reduce repeated process startup without changing what gets planned, applied, checkpointed or recovered. A provider author should be able to implement either transport from the published wire contract alone.
+
+**Architecture:** Keep resource protocol v2. Cache successful metadata negotiation within a CLI command, then add an optional `session-v1` transport using `v2 serve`. Keep one request in flight per process. The engine owns scheduling, deadlines, retries and recovery. The provider owns resource semantics. No new daemon, network listener, gRPC dependency, state schema or configuration SDK requirement.
+
+**Stack:** Blood 0.0.25, Ubuntu WSL, Python subprocess fixtures, local disposable file resources. Paths below are relative to `jrosco/fusion` unless noted. Read `AGENTS.md`, `README.md`, `PROTOCOL.md`, `docs/providers.md` and `STATE.md` first. The external backend protocol is a separate contract, not a session transport.
+
+## 1. Evidence and first decision
+
+The current `Client.Subprocess` runs a new executable per call. The planner and refresh paths can negotiate repeatedly for the same provider. See `engine/main.blood`, `engine/provider/{client,protocol}.blood`, `engine/execution/{planner,observe}.blood` and `tests/provider_v2.py`.
+
+The review ran a compiled CLI against ten resources using one lightweight offline Python provider. One sample, not a performance guarantee:
+
+| Command | Metadata | Read | Plan | Apply | Processes | Wall time |
+|---|---:|---:|---:|---:|---:|---:|
+| Initial plan | 10 | 10 | 10 | 0 | 30 | 0.695 s |
+| Initial apply | 10 | 10 | 10 | 10 | 40 | 0.849 s |
+| Unchanged plan | 10 | 10 | 10 | 0 | 30 | 0.634 s |
+
+Installation was separate. The first two commands launched 70 processes. With one successful negotiation per invocation, that same workload would launch 52, assuming no invalidations or retries. Two serial commands with one session each could need four starts including metadata, assuming no recycling or approval waits. These latter figures are estimates, not measurements. An in-process function call is not a persistent subprocess benchmark.
+
+**Decision gate:** deliver PS-01 and PS-02 independently. Measure the remaining startup cost. If caching alone meets the target workload's needs, stop there. Do not justify a pool with projected speedups. Agree on representative workloads and performance thresholds before PS-03.
+
+## 2. Contract for provider authors
+
+### Negotiation and selection
+
+The existing one-shot handshake is unchanged:
+
+```sh
+./provider metadata '{"protocols":[2]}'
+```
+
+```json
+{"protocol":2,"ok":true,"capabilities":["read","plan","apply","destroy","import","schema","session-v1"]}
+```
+
+`read`, `plan`, `apply`, `destroy` remain mandatory. `import`, `schema` and `session-v1` are independently optional. `session-v1` promises the four mandatory operations plus any advertised optional data operations through both transports. Keep `metadata` one-shot. Never send `serve` or `metadata` as a session operation. Installation and `fusion plugin test` stay metadata-only. `fusion plugin schema` can continue one-shot; discovery does not require a persistent process.
+
+| Proposed mode | Provider lacks session-v1 | Provider advertises session-v1 |
+|---|---|---|
+| `off` (initial default) | One-shot | One-shot |
+| `auto` | One-shot | Session |
+| `required` | Fail before deployment | Session |
+
+Never silently downgrade after advertised support fails. An existing v2 provider needs no change unless it opts in. Do not change the meaning of resource protocol 2, state schema 3, report schema 1 or backend protocol 1. A provider transport change alone requires no state migration.
+
+### Start and framing
+
+```sh
+./provider v2 serve
+```
+
+No parallelism argument, socket, prompt, startup banner or unsolicited ready frame. One UTF-8 JSON object per line on stdin and stdout, terminated by LF. Flush every response. No blank lines, BOM, duplicate keys, extra frames or trailing text. Escape embedded newlines inside JSON strings. The engine writes a complete request and waits for exactly one correlated response before sending another. Do not wait for EOF to parse a request. The engine keeps stdin open between requests.
+
+The outer request contains exactly `request_id`, `op`, `args`. Use a fresh nonempty opaque string ID per attempt, unique for the command. The engine generates it, and the provider echoes it exactly. Each argument is the same string previously supplied through argv. Do not add the executable, `v2`, stack envelope or provider registration name. Do not decode and reserialize an opaque argument in the transport layer.
+
+| `op` | `args` in order | Notes |
+|---|---|---|
+| `read` | lookup | One encoded resource object |
+| `plan` | desired, optionally observed | Omit observed if absent; no null placeholder |
+| `apply` | desired, optionally observed | Mutation; never auto-retry |
+| `destroy` | lookup | Mutation; never auto-retry |
+| `import` | encoded identity object | Only when advertised |
+| `schema` | empty array | Only when advertised; use schema-specific decoder |
+
+Example request and response, each shown as a separate frame:
+
+```json
+{"request_id":"1","op":"plan","args":["{\"File\":{\"name\":\"hello.txt\",\"content\":\"hello\"}}"]}
+```
+
+```json
+{"request_id":"1","response":{"protocol":2,"ok":true,"action":"create"}}
+```
+
+An illustrative import-capable provider (the local file tutorial need not implement import):
+
+```json
+{"request_id":"2","op":"import","args":["{\"id\":\"remote-42\"}"]}
+```
+
+```json
+{"request_id":"2","response":{"protocol":2,"ok":true,"exists":true,"id":"item:demo","config":"{\"Item\":{\"name\":\"demo\"}}","outputs":[]}}
+```
+
+The outer response contains exactly `request_id` and `response`. The latter is the **existing v2 reply object**, not an encoded string. `response.id` is the logical resource ID used by import (`protocol/wire.blood`, `engine/execution/observe.blood`); never overwrite it with a correlation ID. Validate the envelope first, then the existing operation-specific success/error contract. Transport fields must not enter state, plan reports or resource fingerprints.
+
+### Provider driver rules
+
+1. Parse and bound a complete line, validate the envelope, then validate operation, arity and payload before side effects. Separate decoding errors from execution errors.
+2. A valid correlation ID with unknown operation, `metadata` inside a session or wrong arity gets exactly one correlated `InvalidRequest` refusal. Keep serving. Example:
+
+```json
+{"request_id":"3","response":{"protocol":2,"ok":false,"error":{"code":"InvalidRequest","message":"wrong argument count","retryable":false}}}
+```
+
+3. If the frame is malformed, oversized, truncated, has duplicate keys or has no trustworthy ID, terminate nonzero without dispatch. Do not invent a reply ID or skip a line. This supersedes the original instruction to continue after any malformed JSON.
+4. Route both drivers through one dispatcher returning v2 data. Only the driver reads or writes protocol streams. The dispatcher may perform resource I/O. A known no-effect refusal returns `ok:false`. Never catch arbitrary execution exceptions and label them `InvalidRequest`. On uncertain mutation, stop immediately without a success or refusal frame.
+5. Cache imports, static schemas, connections and correctly scoped SDK clients only. Key clients by effective account, endpoint, region, role and other relevant context; refresh expiring credentials. Never rely on earlier requests, cached live resources, prior plan decisions or assumptions about previous writes. Test A → B → A and fresh-process equivalence.
+6. Clean EOF between frames means exit 0. Finish an already accepted operation if possible and flush its reply before exiting. EOF mid-frame, a broken reply pipe or a fatal protocol fault ends the process. The engine, not the provider, decides whether an acknowledged result can be checkpointed.
+
+## 3. Engine invariants
+
+### Command-local negotiation and identity
+
+- Cache successful metadata only. Key on provider ID, resolved executable path, executable fingerprint, negotiated protocol and relevant execution context. Coordinate simultaneous lookups so one cold key performs one handshake. Do not cache refusals. Discard the cache on command exit.
+- Revalidate registration and binary identity at phase boundaries and after interactive approval. Retire sessions on changes. Never approve against one executable and mutate through another. A saved plan must become stale before mutation when bound inputs change. Do not cache live observations to save calls.
+- Keep request IDs, PIDs, recycling counters and transient session identity out of saved plans. Preserve the existing provider and settings checks in `engine/execution/saved_plan.blood`. Decide explicitly how newly added settings affect existing artifacts; test and document regeneration instead of silently weakening validation.
+
+### Failure policy
+
+| Event | Engine action |
+|---|---|
+| No capability in auto mode | Use existing argv path from the outset |
+| Advertised serve cannot launch, before dispatch | Provider failure; no silent fallback |
+| Valid, nonretryable refusal | Report provider failure; session may remain healthy |
+| Explicit `retryable:true` on metadata, read, plan or import | Existing two retries maximum, 100/200 ms backoff; fresh request IDs; no second transport retry loop |
+| Crash, timeout, malformed or mismatched reply during a read | Discard session, fail operation; do not add implicit crash retries |
+| Session demonstrably exited while idle, before the next dispatch | Revalidate and replace on demand; no replay |
+| Write failure after mutation dispatch starts, missing LF, timeout, wrong ID, invalid reply, exit before valid acknowledgment | Discard session, classify as recovery, stop later waves, retain lock; never replay or fall back |
+| Valid mutation success followed by idle exit | Checkpoint exactly once. Never repeat an acknowledged write |
+| Concurrent refusal and uncertain write or failed checkpoint | Recovery takes precedence; drain peers and record confirmed successes while publication is safe |
+
+Treat a partially sent mutation conservatively as uncertain unless non-delivery is proven. A complete correlated reply, not process exit, defines the result boundary. Reject unsolicited output and discard the process. Preserve confirmed prior results. Session termination does not undo cloud side effects. Keep `engine/provider/protocol.blood` retry ownership and `engine/execution/{executor,parallel}.blood` checkpoint/lock semantics. `schema` does not acquire new retry behavior.
+
+### Transport budgets and isolation
+
+- Use `provider_timeout_ms` (current default 120000; range 1–3600000) per operation attempt, from first write attempt through complete validated reply. One-shot calls retain their current subprocess budget. Use a monotonic deadline; partial bytes never reset it. Bound process launch, pool wait and shutdown separately. There is no ready handshake: a process hanging after launch is subject to the first request deadline, including mutation uncertainty.
+- Prototype a 1 MiB limit **per encoded frame** excluding LF, in both directions. Check before dispatch and incrementally while reading. Document limits for heavily escaped payloads and test exact boundaries. Do not change existing argv limits implicitly. Never retry oversized requests using another transport.
+- Drain or discard stderr continuously. Bound stdout even during writes. Handle pipe backpressure, partial UTF-8, split frames, early output, slow readers and blocked shutdown. The single-shot backend transport in `engine/state/external.blood` is a reference, not a reusable session loop: it closes stdin and reads to EOF. Do not assume `write_all` limits internal buffering or that a child-lifetime timeout resets per call.
+- Log sanitized provider, operation, request ID, error category, elapsed time and byte counts only. Never log raw frames, resource bodies, environment, SDK exceptions or raw stderr, including on malformed output. Keep stdout machine-readable.
+
+### Ownership, parallelism and cleanup
+
+One process belongs to one CLI invocation and one provider identity. No cross-command pool. Start lazily. A lease grants exclusive access for one request. Return healthy handles only; retire failed or expired ones. Never hold a global registry mutex during provider I/O, approval or a checkpoint. Bound total live children across providers by the command budget (default 1, current parallelism 1–32), not 32 per provider. Evict idle nonmatching sessions to make room. Use a bounded fair wait and fail safely on cancellation. No pipelining or multiplexing.
+
+Before a long approval wait, close idle sessions. On resume, recheck provider identity, saved-plan inputs, locks and source pins through the existing execution path. Recycle after a full reply, never mid-request. Close stdin, allow bounded graceful exit, then terminate and reap on timeout. Test success, errors, cancellation, broken pipes and orphan prevention. Do not claim process-tree cleanup for untested platforms.
+
+Proposed `fusion.json` controls, **not currently supported**:
+
+```json
+{"provider_session_mode":"off","provider_session_recycle_after":100,"provider_session_idle_timeout_ms":30000}
+```
+
+Validate types, enum values and positive bounded limits; settle maxima from the prototype. Engine owns recycling. Session mode is experimental and off by default. Ship `auto` as a default only after a separate review. No progress streaming, sockets, persistent daemon or backend protocol changes in this workstream.
+
+## 4. Implementation sequence and acceptance gates
+
+Each item is a reviewable milestone, not authorization to implement. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record verified milestones in `REVIEW-GPT-6.3-astra.md`. New filenames below are proposed.
+
+### PS-01 — Baseline and benchmark harness
+- [ ] Add `tests/session_benchmark.py` using temporary HOME, mock providers, fresh per-sample storage and real CLI calls. Record process starts separately from operations, retries, installation and approvals. Fail on incorrect replies, changed results or nonzero exits.
+- [ ] Compare initial plan, initial apply, no-op and update at 1, 10, 100 and 500 resources. Vary parallelism and single/mixed providers. Repeat runs and report cold startup, wall time, median and p95 latency, peak RSS and process count. Record machine, toolchain, repetitions and raw timing samples without payloads. Do not treat an in-process comparator as session performance.
+
+### PS-02 — Metadata cache only
+- [ ] Change `engine/provider/{client,protocol,plugin}.blood` and `engine/main.blood` as needed. Add `tests/offline.py` cases for repeated and mixed providers, concurrent first use, refusal, replacement during approval, changed registration and separate CLI invocations.
+- [ ] Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. Review the residual cost before proceeding.
+
+### PS-03 — Explicit transport specification and shared SDK
+- [ ] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. Keep `fusion_protocol` capability-free and existing v2 request matches compatible. Share conversion to existing argv and response types, including the separate schema helper.
+- [ ] Test every operation and arity, optional capability combinations, escaped strings, malformed frames and simultaneous outer `request_id` and inner import `id`. Use independently written Python vectors, not just self-round-trips.
+
+### PS-04 — Blood subprocess feasibility gate
+- [ ] Add `tests/session_probe/` and `tests/session_transport.py`. Prove multiple calls without EOF, per-request deadline reset, strict frame bounds under pressure, bounded stderr, abort/reap and exclusive ownership of a long-lived `IoChild` behind a shareable `Client`.
+- [ ] Compare an owner task/queue against a lease model if Blood handle ownership requires it. Do not refactor working state transport on speculation. Stop if safe lifetime management or bounded duplex I/O cannot be proven.
+
+### PS-05 — Python reference provider
+- [ ] In `jrosco/fusion-provider-examples`, refactor `providers/python/file.py` to share dispatch and validate before mutation. Add isolated `tests/session.py` plus README examples. Preserve the existing one-shot CLI and disposable resource scope.
+- [ ] Run equivalent sequences in separate, identically seeded directories: missing → create → no-op → drift → update → destroy twice. Compare decoded replies, output order where meaningful, exact opaque strings where required, errors and filesystem effects. Ignore object key order, insignificant formatting and the transport wrapper. Test refusal followed by success and fresh versus warm A/B/A requests.
+
+### PS-06 — Serial engine integration
+- [ ] Add `engine/provider/session.blood` behind `Client.Subprocess` in `engine/main.blood`. Reuse `engine/provider/protocol.blood` validation. Cover plan, apply, destroy, rollback, refresh, import, saved-plan approval and provider replacement in `tests/provider_session.py`. Keep deployment use disabled pending PS-07.
+- [ ] Test argv-only, session-capable and falsely advertising providers, including a child hanging on the first request. No silent downgrade or duplicated operation.
+
+### PS-07 — Recovery qualification (release blocker)
+- [ ] Inject crashes before and after resource writes, truncated replies, duplicate or incorrect IDs, malformed successes, missing outputs, timeouts, ambiguous delivery and a failed checkpoint. Verify mutation counts, state contents, lock retention and no later dependency wave. Verify no raw secret markers in diagnostics.
+- [ ] Prove that retry budgets match argv semantics and that valid refusals are not classified as completed effects. Do not expose session writes until these cases pass.
+
+### PS-08 — Parallel session pooling
+- [ ] Add `engine/provider/pool.blood`; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Test real overlap, mixed providers, reuse, starvation, idle eviction, exhaustion, cancellation, lock loss and completion in reverse order. Assert total live child count never exceeds the configured ceiling.
+- [ ] Repeat the mixed peer-refusal and failed-publication regression. Preserve recovery precedence and prevent a second request on a leased session.
+
+### PS-09 — Policy, recycling and diagnostics
+- [ ] Update `engine/cli/config.blood`, `README.md` and `docs/troubleshooting.md`. Cover off/auto/required, invalid values, idle expiry, recycling after N calls, identity changes, approval pauses and cleanup on every exit path. Keep config validation and metadata-only plugin tests independent of deployment sessions.
+
+### PS-10 — Cross-language conformance
+- [ ] Exercise the same session vectors through Python, TypeScript, Go and Blood **providers**, not merely configuration programs. Include a fixture with optional import/schema and two independent client contexts. Publish a capability matrix distinguishing tested behavior from planned ports.
+
+### PS-11 — Performance qualification and rollout
+- [ ] Repeat PS-01 with legacy argv, cached argv and real warm sessions. Include startup, teardown, timeout and recycling costs. Report regressions for small stacks as well as wins for large ones. Set performance thresholds before reading final results.
+- [ ] Run all existing suites with default-off and eligible `auto` paths. Run `required` against session-capable fixtures and explicitly expect rejection of legacy providers. Require no leaked children, no behavioral drift and no safety regressions. Keep default-off if evidence is inconclusive. Document rollback to `off` without replaying uncertain operations.
+
+## 5. Verification instructions for future implementation
+
+From a clean Fusion workspace export in Ubuntu WSL, with Blood on PATH and Python `jsonschema` installed:
+
+```sh
+blood check
+blood test
+python3 tests/public_protocol.py
+python3 tests/backend_transport.py
+python3 tests/backend_sdk.py
+python3 tests/backend_contract.py
+python3 tests/backend_transfer.py
+python3 tests/offline.py
+```
+
+Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
+
+**Next decision:** authorize PS-01/02 separately, inspect the benchmark and decide whether to fund PS-03 onward. No 1.0 dependency, release date or automatic rollout is implied.
