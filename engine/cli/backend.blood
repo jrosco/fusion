@@ -1,0 +1,78 @@
+namespace fusion_engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackendEntry {
+    name: str,
+    bin: str,
+    digest: str,
+}
+
+priv struct Store {
+    bin: str,
+    config: str,
+    identity: str,
+}
+
+priv fn backend_registry() -> str needs { std.sys.Env } fails { Error } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { fail Error { message: "absolute HOME required for backend registry" } }
+    "$home/.fusion/backends"
+}
+
+priv fn backend_entries() -> Vec<BackendEntry> needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = "${backend_registry()?}/manifest.json"
+    if !std.sys.Fs.exists(path)? { return [] }
+    let invalid = Error { message: "invalid backend registry" }
+    let text = std.sys.Fs.read_text(path) catch { std.Malformed | std.sys.IoError => fail invalid }
+    let entries: Vec<BackendEntry> = std.json.decode(text) catch { std.json.Bad => fail invalid }
+    for i in 0..entries.len() {
+        if !profile_name(entries[i].name) || !entries[i].bin.starts_with("/") { fail invalid }
+        for j in 0..i { if entries[i].name == entries[j].name { fail invalid } }
+    }
+    entries
+}
+
+priv fn check_backend(entry: BackendEntry) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if fingerprint(entry.bin)? != entry.digest { fail Error { message: "backend changed; review and reinstall" } }
+    let _ = backend_call(entry.bin, .Metadata { protocols: [1] })?
+}
+
+priv fn open_store(config: Config, name: str) -> Store needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
+    let profile = find_profile(config, name)?
+    for entry in backend_entries()? {
+        if entry.name == profile.kind {
+            check_backend(entry)?
+            let reply = backend_call(entry.bin, .Validate { config: profile.config.clone() })?
+            let .Validated { identity } = reply else { fail Error { message: "backend validation failed" } }
+            return Store { bin: entry.bin.clone(), config: profile.config.clone(), identity }
+        }
+    }
+    fail Error { message: "backend not installed" }
+}
+
+priv fn backend_command(args: [str], config: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let entries = backend_entries()?
+    if args.len() == 4 && args[1] == "install" {
+        if !profile_name(args[2]) || !args[3].starts_with("/") { fail Error { message: "expected backend type and absolute executable path" } }
+        let entry = BackendEntry { name: args[2].clone(), bin: args[3].clone(), digest: fingerprint(args[3])? }
+        check_backend(entry)?
+        let kept: Vec<BackendEntry> = []
+        for item in entries { if item.name != entry.name { kept.push(item.clone()) } }
+        kept.push(entry)
+        let dir = backend_registry()?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/manifest.json", std.json.encode(kept))?
+        return "installed backend ${args[2]} (protocol 1)\n"
+    }
+    if args.len() == 2 && args[1] == "list" { return "${std.json.encode(entries)}\n" }
+    if args.len() == 3 && args[1] == "info" {
+        for entry in entries { if entry.name == args[2] { return "${std.json.encode(entry)}\n" } }
+        fail Error { message: "backend not installed" }
+    }
+    if args.len() == 3 && args[1] == "validate" {
+        let _ = open_store(config, args[2])?
+        return "validated backend ${args[2]}\n"
+    }
+    fail Error { kind: .Validation, message: "expected backend install, list, info or validate" }
+}

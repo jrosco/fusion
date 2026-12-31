@@ -1015,4 +1015,40 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.git('rev-parse','refs/fusion/dev^'),tip)
         self.untouched()
 
+
+    def backend_profile(self):
+        self.script('store', Path(__file__).with_name('backend_fixture.py').read_text())
+        self.cli('backend', 'install', 'local', self.root/'store')
+        self.env['FUSION_EXPERIMENTAL_BACKENDS'] = '1'
+        self.profile = dict(type='local', config=dict(root=str(self.root/'storage')))
+        self.project = self.root/'fusion.json'
+        self.project.write_text(json.dumps(dict(backend='lab', backends=dict(lab=self.profile),
+                                               state_retention=3, provider_timeout_ms=7000)))
+
+    def test_backend_registry(self):
+        self.backend_profile()
+        self.assertIn('local', self.cli('backend', 'list'))
+        self.assertIn('store', self.cli('backend', 'info', 'local'))
+        self.assertIn('lab', self.cli('backend', 'validate', 'lab'))
+        self.assertFalse((self.root/'storage').exists())
+        self.cli('init', 'file')
+        self.assertEqual(json.loads(self.project.read_text())['backends']['lab'], self.profile)
+        self.cli('init', 'lab')
+        self.assertEqual(json.loads(self.project.read_text())['backend'], 'lab')
+        self.cli('backend', 'install', 'file', self.root/'store', ok=False)
+        self.cli('backend', 'install', 'local', self.root/'provider', ok=False)
+        self.cli('backend', 'validate', 'lab')
+        self.script('store', '#!/bin/sh\ntouch ran\n')
+        self.cli('backend', 'validate', 'lab', ok=False)
+        self.assertFalse((self.root/'ran').exists())
+
+    def test_backend_invalid(self):
+        for raw in ['{"backend":"file","backend":"git"}', '{"backends":{"file":{}}}',
+                    '{"backends":{"a":{"type":"local","config":[]}}}',
+                    '{"backends":{"a":{"type":"local","config":{},"typo":1}}}',
+                    '{"backends":{"a":{"type":"local","config":{"x":1,"x":2}}}}']:
+            (self.root/'fusion.json').write_text(raw)
+            self.cli('init', ok=False)
+        self.assertFalse((self.root/'.fusion-state').exists())
+
 unittest.main()

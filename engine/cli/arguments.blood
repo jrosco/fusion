@@ -55,8 +55,8 @@ priv fn parse_options(raw: [str]) -> Options fails { Error } {
             unprotect = true
         } else if raw[i] == "--state-backend" {
             i += 1
-            if backend is .Some || i >= raw.len() || (raw[i] != "file" && raw[i] != "git") {
-                fail Error { kind: .Validation, message: "expected one --state-backend file|git" }
+            if backend is .Some || i >= raw.len() || raw[i].starts_with("-") || raw[i].is_empty() {
+                fail Error { kind: .Validation, message: "expected one --state-backend file|git|profile" }
             }
             backend = .Some(raw[i].clone())
         } else {
@@ -104,7 +104,8 @@ priv fn config_of(args: [str]) -> str {
 priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
-    u.push("  fusion init <backend>                  configure state backend (file or git); writes fusion.json\n")
+    u.push("  fusion backend install <type> <absolute-path> | list | info <type> | validate <profile>\n")
+    u.push("  fusion init <backend>                  configure state backend (file, git or profile); writes fusion.json\n")
     u.push("  fusion plan show <file> [--json]       inspect a saved plan without provider calls\n")
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
@@ -126,7 +127,7 @@ priv fn usage() -> str {
     u.push("  --allow-unprotect  explicitly clear stored lifecycle guards during apply\n")
     u.push("  --allow-replace    permit planned destroy-then-create replacements\n")
     u.push("  --auto-import      adopt pre-existing cloud resources without asking\n")
-    u.push("  --state-backend S  which backend to use: 'file' (default) or 'git'\n")
+    u.push("  --state-backend S  which backend to use: file (default), git or profile\n")
     u.push("                       file — flat JSON under .fusion-state/<stack>/\n")
     u.push("                       git  — blob objects tracked via refs/fusion/<stack>\n")
     u.push("\n<stack> is auto-picked when the config defines exactly one; otherwise it's required.\n")
@@ -139,6 +140,18 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
         let args = options.args.clone()
         let config = read_engine_config()?
         let selected = options.backend ?? config.backend.clone()
+        if args.len() > 0 && args[0] == "backend" {
+            if options.backend is .Some { fail Error { message: "use a positional profile" } }
+            std.sys.Stdio.write_out(backend_command(args, config)?)?
+            return 0
+        }
+        if args.len() > 0 && args[0] == "init" {
+            let name = options.backend ?? (stack_of(args) ?? "")
+            if profile_name(name) { let _ = open_store(config, name)? }
+            std.sys.Stdio.write_out(init_run(name)?)?
+            return 0
+        }
+        if selected != "file" && selected != "git" { fail Error { message: "external state not enabled" } }
         let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
         let approval = Approval {
             unprotect: options.unprotect,
@@ -166,12 +179,6 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
                 reconcile(backend, name, .Migrate, approval, config.state_retention)?
             } else { fail invalid }
             std.sys.Stdio.write_out(text)?
-            0
-        } else if args[0] == "init" {
-            // fusion init [--state-backend <backend>] [<backend>]
-            // With no arguments, show current config.
-            let backend_name = options.backend ?? (stack_of(args) ?? "")
-            std.sys.Stdio.write_out(init_run(backend_name)?)?
             0
         } else if args[0] == "plan" && args.len() == 3 && args[1] == "show" && options.plan_file is .None {
             let saved = read_plan(args[2])?
