@@ -1130,6 +1130,31 @@ These should be stored separately from the desired configuration.
 
 That distinction is essential for implementing meaningful cross-resource references.
 
+### 6.1 Provider sessions — reducing repeated process startup
+
+The [provider sessions plan](docs/provider-sessions.md) (PS workstream) proposes an optional `session-v1` transport that keeps one provider subprocess alive per CLI invocation, reusing it for multiple operations instead of spawning a new process per call.
+
+**Key design decisions (not yet implemented):**
+- Keeps resource protocol v2 unchanged; adds `v2 serve` as an optional transport
+- Mode gated: `off` (default), `auto`, `required` — never silently degrade
+- One request in flight per process; no multiplexing
+- No daemon, network listener, gRPC, or state schema changes
+- **Decision gate:** deliver PS-01 (benchmark) and PS-02 (metadata cache) first. Measure the residual startup cost before building a session pool (PS-03+)
+
+**Performance motivation (one sample, 10 lightweight offline resources):**
+
+| Command | Metadata | Read | Plan | Apply | Processes | Wall time |
+|---|---:|---:|---:|---:|---:|---:|
+| Initial plan | 10 | 10 | 10 | 0 | 30 | 0.695s |
+| Initial apply | 10 | 10 | 10 | 10 | 40 | 0.849s |
+| Unchanged plan | 10 | 10 | 10 | 0 | 30 | 0.634s |
+
+With a metadata cache (PS-02), the same workload drops from 70 to 52 process starts. Sessions would reduce further but require proving transport correctness (PS-04–PS-07) before enabling in deployments.
+
+**Recovery semantics:** a crashed or timed-out session mid-write is treated as uncertain — the engine stops subsequent waves, retains the lock, and requires inspection. A successful reply followed by idle exit is checkpointed exactly once. Session termination never undoes cloud side effects.
+
+The plan is independent of state backends (SB-08–SB-12 remain paused) and CI/CD approval workflows. See `docs/provider-sessions.md` for the full implementation sequence (PS-01 through PS-11) with acceptance gates.
+
 ---
 
 # 7. Necessary code refactoring
@@ -1483,12 +1508,15 @@ See [usage](README.md#review-and-apply-a-saved-plan), [plan and manifest formats
 
 ### Separate feature plans
 
-These two workstreams have their own plans and acceptance criteria. Neither is required to complete the Phase 5 core engine checklist.
+These three workstreams have their own plans and acceptance criteria. None is required to complete the Phase 5 core engine checklist.
 
 | Workstream | Scope | Local plan in `.hermes/plans/` |
 | --- | --- | --- |
 | Additional state backends | Backend plugin protocol, state migration, S3 locking and storage compatibility (5C, 5D, 5H). | `2026-12-31_105153-fusion-pluggable-state-backends-feature-plan.md` |
 | CI/CD approval workflows | Approved-plan execution, deployment policies, GitHub Actions, AWS OIDC and audit history (5F). | `2026-12-30_101518-fusion-phase-5f-cicd-approval-workflows-feature-plan.md` |
+| Provider sessions | Optional `session-v1` transport to reduce repeated process startup (PS-01–PS-11). | `docs/provider-sessions.md` (committed to repo) |
+
+The provider sessions plan proposes keeping one provider subprocess alive per CLI invocation instead of spawning per call. It is gated: PS-01 (benchmark) and PS-02 (metadata cache) must deliver measured evidence before any session pool work (PS-03+) begins. Sessions do not change resource protocol v2, state schema 3, or the backend protocol.
 
 #### Pluggable state backends — SB-01–07 merged; SB-08–12 on hold
 
