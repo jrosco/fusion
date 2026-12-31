@@ -137,7 +137,7 @@ fusion backend status lab dev
   Transient lock owners and revisions are excluded because acquiring a lock
   changes them. Regenerate plans after switching stores or binaries.
 - This remains for disposable tests only.
-  External pruning, cross-store transfer, manual unlock, cloud backends and
+  External pruning, manual unlock, cloud backends and
   production qualification are **not** provided. Do not use `state migrate`
   to move between stores. File and Git do not require an opt-in.
 - Each checkpoint verifies ownership, stores an immutable SHA-256 snapshot and
@@ -150,6 +150,93 @@ fusion backend status lab dev
 - Preflight checks the encoded desired snapshot before dispatching mutations.
   Outputs and intermediate states can grow beyond that estimate. Every frame is
   checked again; an unpublishable post-mutation checkpoint requires recovery.
+
+## Moving state between backends (SB-07)
+
+`fusion backend migrate` **copies and verifies state**. It does not change
+`fusion.json`, upgrade schemas, delete old state or run an application or
+resource provider. It can contact Git origin and execute trusted backend plugins.
+The resource provider's cloud account is not verified by this operation.
+
+### Before copying
+
+1. Back up the source including detached branches and archive them separately.
+   Stop all writers, including automation and other checkouts, through cutover.
+   The maintenance window is mandatory: per-stack locks cannot fence creation
+   of a new stack or make publication across stacks atomic.
+2. Verify the working directory, origin, profiles and storage permissions.
+   Use local trusted paths on Linux/WSL and a private project directory. Never
+   use a checkout with untrusted symlinks. Git's local state refs must already
+   match origin; inspect `fusion show <stack> --state-backend git` separately
+   to fetch published state. Resolve divergence before transferring. Use one
+   fetch/push URL. Git transfers use the current repository, not a second origin.
+3. The destination must be empty for every selected stack. A plugin needs an
+   explicitly initialized empty stack (`fusion backend init lab dev`), not an
+   absent database. External transfers still require the experimental opt-in and
+   are for disposable tests only. Do not select the empty target for deployment.
+
+### Preview and execute
+
+```sh
+# Single-stack File source. No locks, journal, ref updates or state writes in preview.
+fusion backend migrate dev --from file --to git --dry-run
+# Only after reviewing the preview and stopping all writers:
+fusion backend migrate dev --from file --to git
+
+# Entire built-in source, including producers and consumers:
+fusion backend migrate --all --from git --to file --dry-run
+# External source: supply the independently verified COMPLETE namespace inventory.
+fusion backend migrate --all --from lab --to git --inventory network,app --dry-run
+```
+
+Keep argument order as shown. File and Git enumerate stacks, so a single-stack
+request refuses even unrelated extra stacks. Protocol 1 has no listing operation:
+`--inventory` is mandatory for external sources (even `--inventory dev`).
+Verify reverse dependents out of band. Fusion cannot detect an omitted external
+consumer that no listed stack references. Never infer inventory from app code.
+
+Success prints JSON: `source` and `destination` are namespace digests, `heads`
+lists source stack names and tips, `mapping` maps each `(stack, source)` snapshot
+to its destination ID. The report omits resource values. Failures return nonzero;
+fix the blocker and preview again. Preview is not a saved authorization. Execution
+rebuilds the graph and checks inventory and heads under ordered locks.
+
+Only schema 3 active heads are supported. Every parent and exact historical source
+pin must resolve within the retained chains. Stale active pins, unknown or
+noncanonical schema 3 records, missing ancestors (including pruned history),
+unresolved pins, cycles, unsupported formats and lossy translations block copying.
+An eligible schema 2 ancestor is preserved verbatim only if its links need no
+rewriting; it remains ineligible for rollback or diff. Never truncate history or
+edit schema numbers. Git writes actual commit ancestry so a fresh fetch retains
+historical blobs. Each blob is read back before publishing any destination head.
+Detached checkpoints outside active chains are not copied. Source heads and
+snapshots are retained; storage locks and control revisions can change.
+
+### Interruption and cutover
+
+A private `.fusion-transfer/<plan-digest>/journal.json` tracks the mapping, lock
+owners and publication progress. Keep it private and with the checkout. Before
+publication, ordinary failures release owned locks. After a publication failure,
+keep **both** stores offline. Do not force-unlock, delete the journal, or assume
+no writes succeeded. Inspect the source, destination and recorded ownership.
+Retry the same command with `--resume` instead of `--dry-run` only when the
+original process has stopped. Resume recomputes the graph, requires the matching
+journal, verifies recorded ownership and existing tips, then restages immutable
+blobs and finishes missing publications. A completed journal cannot be reused.
+
+A hard kill may leave a `running` directory. Only after verifying the original
+process has exited and fencing all writers, remove that empty marker with `rmdir`.
+A crash during lock acquisition/release or a Git push with a lost acknowledgement
+can require manual reconciliation. Check local and remote Git refs before resume;
+never discard divergent state. Changed source, mismatched destination or lost
+ownership requires operator recovery, not a fresh transfer over partial data.
+
+After success, keep maintenance mode on until every client has switched. Compare
+returned mappings and inspect `fusion show <stack> --state-backend <destination>`.
+Explicitly select the new backend with `fusion init <destination>` on each client,
+retire source write access and generate new saved plans. Old plans do not authorize
+the new location, but a still-writable old store is not automatically disabled.
+Reverting selection is safe only before new writes; reconcile after that point.
 
 ## File backend (default)
 

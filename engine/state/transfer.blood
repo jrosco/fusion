@@ -1,0 +1,199 @@
+namespace fusion_engine
+
+priv fn endpoint(config: Config, name: str) -> Endpoint needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if name == "file" {
+        let _ = run_tool("test", ["!", "-L", ".fusion-state"])?
+        let path = run_tool("realpath", ["-m", ".fusion-state"])?
+        return Endpoint { backend: .File, identity: sha256_hex("file:$path") }
+    }
+    if name == "git" {
+        let url = git(["remote", "get-url", "origin"])?
+        if url != git(["remote", "get-url", "--push", "--all", "origin"])? { fail Error { message: "ambiguous Git push destination" } }
+        let format = git(["rev-parse", "--show-object-format"])?
+        if format != "sha1" && format != "sha256" { fail Error { message: "unsupported Git object format" } }
+        let location = if std.sys.Fs.exists(url)? { run_tool("realpath", ["--", url.clone()])? } else { url.clone() }
+        return Endpoint { backend: .Git, identity: sha256_hex("git:$location"), git_format: format }
+    }
+    experimental()?
+    let store = open_store(config, name)?
+    let identity = sha256_hex("external:${store.identity}")
+    Endpoint { backend: .External(store), identity }
+}
+
+priv fn stack_segment(name: str) fails { Error } {
+    let invalid = Error { message: "invalid stack in transfer inventory" }
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".") || name.contains("..") || name.ends_with(".lock") { fail invalid }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) && b != 45 && b != 46 && b != 95 { fail invalid }
+    }
+}
+
+priv fn inventory(source: Endpoint, supplied: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let names: Vec<str> = []
+    if source.backend is .External {
+        if supplied.is_empty() { fail Error { message: "external source requires complete --inventory a,b" } }
+        names = std.text.split(supplied, ",")
+    } else {
+        if !supplied.is_empty() { fail Error { message: "inventory override only for external sources" } }
+        if source.backend is .File {
+            let dirs = run_tool("find", [".fusion-state", "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\n"])?
+            for name in std.text.split(dirs, "\n") {
+                stack_segment(name)?
+                let _ = run_tool("test", ["!", "-L", states_dir(name)])?
+                let _ = run_tool("test", ["!", "-L", "${states_dir(name)}/HEAD"])?
+                if !file_read_head(name)?.is_empty() { names.push(name.clone()) }
+            }
+        } else {
+            let refs = git(["ls-remote", "--refs", "origin", "refs/fusion/*"])?
+            for line in std.text.split(refs, "\n") {
+                let fields = std.text.split_whitespace(line)
+                if fields.len() != 2 || !fields[1].starts_with("refs/fusion/") { fail Error { message: "invalid Git inventory" } }
+                names.push(fields[1][12..fields[1].len()].clone())
+            }
+        }
+    }
+    if names.is_empty() { fail Error { message: "empty source inventory" } }
+    for i in 0..names.len() {
+        stack_segment(names[i])?
+        for j in 0..i {
+            if names[i] == names[j] { fail Error { message: "duplicate transfer stack" } }
+            if names[i] < names[j] {
+                let swap = names[i].clone()
+                names[i] = names[j].clone()
+                names[j] = swap
+            }
+        }
+    }
+    names
+}
+
+priv fn transfer_head(endpoint: Endpoint, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if endpoint.backend is .File {
+        let _ = run_tool("test", ["!", "-L", states_dir(name)])?
+        let _ = run_tool("test", ["!", "-L", "${states_dir(name)}/HEAD"])?
+    }
+    if endpoint.backend is .Git {
+        let ref = "refs/fusion/$name"
+        let tip = remote_tip(ref)?
+        if local_tip(ref)? != tip { fail Error { message: "Git state not synchronized; inspect with show before transfer" } }
+    }
+    backend_read_head(endpoint.backend, name)?
+}
+
+priv fn check_available(store: Endpoint, stack: str) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let busy = match store.backend {
+        .File => std.sys.Fs.exists("${states_dir(stack)}/.lock")?,
+        .Git => !remote_tip("refs/fusion-locks/$stack")?.is_empty(),
+        .External(plugin) => !control(plugin, stack)?.guard.owner.is_empty(),
+    }
+    if busy { fail Error { kind: .Lock, message: "transfer stack is locked: $stack" } }
+}
+
+priv fn transfer_command(args: [str], config: Config) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let invalid = Error { kind: .Validation, message: "expected backend migrate <stack>|--all --from SOURCE --to DEST [--inventory a,b] [--dry-run|--resume]" }
+    if args.len() < 7 || args[3] != "--from" || args[5] != "--to" { fail invalid }
+    let next: u64 = 7
+    let supplied = ""
+    if args.len() > 8 && args[7] == "--inventory" { supplied = args[8].clone(); next += 2 }
+    let mode = if args.len() == next { "" } else { args[next].clone() }
+    if args.len() > next && (args.len() != next + 1 || (mode != "--dry-run" && mode != "--resume")) { fail invalid }
+    let source = endpoint(config, args[4])?
+    let destination = endpoint(config, args[6])?
+    if source.identity == destination.identity { fail Error { message: "same storage namespace" } }
+    let names = inventory(source, supplied)?
+    if args[2] != "--all" && (names.len() != 1 || names[0] != args[2]) { fail Error { message: "incomplete transfer scope; use --all" } }
+    let heads: Vec<SourcePin> = []
+    for name in names {
+        if mode != "--resume" {
+            check_available(source, name)?
+            check_available(destination, name)?
+        }
+        let head = transfer_head(source, name)?
+        if head.is_empty() { fail Error { message: "missing source head" } }
+        heads.push(SourcePin { stack: name.clone(), head })
+        if mode != "--resume" && !transfer_head(destination, name)?.is_empty() { fail Error { message: "destination not empty" } }
+    }
+    let transfer = build_transfer(source, destination, heads)?
+    if mode != "--dry-run" { run_transfer(source, destination, transfer, mode == "--resume")? }
+    "${std.json.encode(transfer.plan)}\n"
+}
+
+// Stage every translated blob before advancing any HEAD. Git needs real
+// commit ancestry: blob ids inside snapshot JSON are not Git reachability.
+priv fn stage_graph(destination: Endpoint, transfer: Transfer, journal: Journal) -> Vec<SourcePin> needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let commits: Vec<SourcePin> = []
+    for i in 0..transfer.plan.mapping.len() {
+        let item = transfer.plan.mapping[i].clone()
+        let data = transfer.bodies[i].clone()
+        let token = token_for(journal, destination, item.stack)?
+        verify_lock(destination.backend, item.stack, token)?
+        if destination.backend is .External(store) {
+            let current = owned_control(store, item.stack, token)?
+            let _ = backend_call(store.bin, external_write(store, item.stack, current.guard, data))?
+        } else if destination.backend is .Git {
+            let blob = git_write_blob(data)?
+            if blob != item.destination { fail Error { message: "unexpected Git blob id" } }
+            let parent = ""
+            for commit in commits { if commit.stack == item.stack { parent = commit.head.clone() } }
+            let tip = commit_blob(CommitEntry { blob, name: "snapshot.json", message: "fusion transfer ${item.stack}" }, parent)?
+            commits.push(SourcePin { stack: item.stack.clone(), head: tip })
+        } else if !file_blob_exists(item.stack, item.destination)? {
+            let _ = file_write_blob(item.stack, data)?
+        }
+        if backend_read_blob(destination.backend, item.stack, item.destination)? != data {
+            fail Error { message: "destination snapshot verification failed" }
+        }
+    }
+    commits
+}
+
+priv fn publish_transfer(destination: Endpoint, commits: [SourcePin], tip: SourcePin, token: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match destination.backend {
+        .File => file_write_head(tip.stack, tip.head)?,
+        .Git => {
+            let ref = "refs/fusion/${tip.stack}"
+            let last = ""
+            for commit in commits { if commit.stack == tip.stack { last = commit.head.clone() } }
+            if last.is_empty() { fail Error { message: "missing Git transfer commit" } }
+            let _ = git(["push", "--force-with-lease=$ref:", "origin", "${last}:$ref"])?
+            let _ = git(["update-ref", ref, last, ""])?
+        },
+        .External(store) => {
+            let run = Run { backend: destination.backend.clone(), stack: tip.stack.clone(), lock: token.clone(), base: "", total: 1 }
+            external_commit(store, run, "", tip.head, .None)?
+        },
+    }
+}
+
+priv fn copy_graph(source: Endpoint, destination: Endpoint, transfer: Transfer, path: str, mut journal: Journal) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let plan = transfer.plan.clone()
+    for i in 0..plan.heads.len() {
+        let key = plan.heads[i].clone()
+        let current = transfer_head(destination, key.stack)?
+        let .Some(id) = translate(plan.mapping, key) else { fail Error { message: "unmapped HEAD" } }
+        if i < journal.published.len() {
+            if current != id || journal.published[i] != key.stack { fail Error { message: "published destination moved" } }
+        } else if !current.is_empty() && (current != id || journal.publishing != key.stack) {
+            fail Error { message: "destination not empty" }
+        }
+    }
+    let commits = stage_graph(destination, transfer, journal)?
+    for i in 0..plan.heads.len() {
+        if i < journal.published.len() { continue }
+        let key = plan.heads[i].clone()
+        let .Some(id) = translate(plan.mapping, key) else { fail Error { message: "missing HEAD mapping" } }
+        verify_fence(source, destination, journal)?
+        journal.publishing = key.stack.clone()
+        save_journal(path, journal)?
+        if transfer_head(destination, key.stack)?.is_empty() {
+            let tip = SourcePin { stack: key.stack.clone(), head: id.clone() }
+            publish_transfer(destination, commits, tip, token_for(journal, destination, key.stack)?)?
+        }
+        if transfer_head(destination, key.stack)? != id { fail Error { message: "HEAD verification failed" } }
+        journal.published.push(key.stack.clone())
+        journal.publishing = ""
+        save_journal(path, journal)?
+    }
+    verify_fence(source, destination, journal)?
+}

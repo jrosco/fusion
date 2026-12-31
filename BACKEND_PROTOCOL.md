@@ -138,7 +138,7 @@ verified source boundary record (namespace, stack, last retained child and
 missing parent ID) or refuse transfer; legacy stores without proof must not be
 guessed at. Never truncate a chain to make it validate.
 
-Future transfer must fence all writers, inventory both directions of references,
+[Backend transfer](STATE.md#moving-state-between-backends-sb-07) requires operators to fence all writers, inventory both directions of references,
 order locks deterministically and journal `(namespace,stack,old ID) → new ID`.
 Map retained parents and exact `sources[].head` pins before consumers, never
 substitute a newer head. Block incomplete scope, cycles, stale active pins and

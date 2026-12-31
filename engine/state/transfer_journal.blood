@@ -1,0 +1,133 @@
+namespace fusion_engine
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct TransferLock {
+    namespace_id: str,
+    stack: str,
+    token: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Journal {
+    plan: TransferPlan,
+    locks: Vec<TransferLock> = [],
+    publishing: str = "",
+    published: Vec<str> = [],
+    finished: bool = false,
+}
+
+priv fn save_journal(path: str, journal: Journal) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.write_atomic(path, std.json.encode(journal)) catch {
+        std.sys.IoError => fail Error { kind: .Recovery, message: "cannot persist transfer journal; inspect ownership" },
+    }
+}
+
+priv fn token_for(journal: Journal, store: Endpoint, stack: str) -> str fails { Error } {
+    for lock in journal.locks {
+        if lock.namespace_id == store.identity && lock.stack == stack { return lock.token.clone() }
+    }
+    fail Error { kind: .Lock, message: "missing transfer lock" }
+}
+
+priv fn acquire_transfer(store: Endpoint, path: str, mut journal: Journal) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
+    for head in journal.plan.heads {
+        let held = false
+        for lock in journal.locks {
+            if lock.namespace_id == store.identity && lock.stack == head.stack {
+                verify_lock(store.backend, lock.stack, lock.token)?
+                held = true
+            }
+        }
+        if !held {
+            let token = backend_lock(store.backend, head.stack)?
+            journal.locks.push(TransferLock { namespace_id: store.identity.clone(), stack: head.stack.clone(), token })
+            save_journal(path, journal)?
+        }
+    }
+}
+
+priv fn release_transfer(source: Endpoint, destination: Endpoint, path: str, mut journal: Journal) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    while !journal.locks.is_empty() {
+        let index = journal.locks.len() - 1
+        let lock = journal.locks[index].clone()
+        if lock.namespace_id == source.identity {
+            backend_unlock(source.backend, lock.stack, lock.token)?
+        } else if lock.namespace_id == destination.identity {
+            backend_unlock(destination.backend, lock.stack, lock.token)?
+        } else { fail Error { message: "unexpected journal namespace" } }
+        journal.locks = journal.locks[0..index].to_vec()
+        save_journal(path, journal)?
+    }
+}
+
+priv fn verify_fence(source: Endpoint, destination: Endpoint, journal: Journal) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if !(source.backend is .External) {
+        let names = inventory(source, "")?
+        if names.len() != journal.plan.heads.len() { fail Error { message: "source inventory changed during transfer" } }
+        for i in 0..names.len() {
+            if names[i] != journal.plan.heads[i].stack { fail Error { message: "source inventory changed during transfer" } }
+        }
+    }
+    for head in journal.plan.heads {
+        verify_lock(source.backend, head.stack, token_for(journal, source, head.stack)?)?
+        verify_lock(destination.backend, head.stack, token_for(journal, destination, head.stack)?)?
+        if transfer_head(source, head.stack)? != head.head { fail Error { message: "source changed during transfer" } }
+    }
+}
+
+priv fn run_transfer(source: Endpoint, destination: Endpoint, transfer: Transfer, resume: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let plan = transfer.plan.clone()
+    let _ = run_tool("test", ["!", "-L", ".fusion-transfer"])?
+    let dir = ".fusion-transfer/${sha256_hex(std.json.encode(plan))}"
+    let path = "$dir/journal.json"
+    if resume {
+        let _ = run_tool("test", ["!", "-L", dir.clone()])?
+        let _ = run_tool("test", ["!", "-L", path.clone()])?
+    }
+    if !resume {
+        std.sys.Fs.make_dir_all(".fusion-transfer")?
+        let _ = run_tool("mkdir", ["-m", "700", dir.clone()])?
+        save_journal(path, Journal { plan: plan.clone() })?
+    }
+    let _ = run_tool("mkdir", ["$dir/running"])?
+    let result: Option<Error> = try {
+        let invalid = Error { kind: .Recovery, message: "missing, changed or completed transfer journal" }
+        let data = std.sys.Fs.read_text(path) catch { std.Malformed | std.sys.IoError => fail invalid }
+        let journal: Journal = std.json.decode(data) catch { std.json.Bad => fail invalid }
+        if journal.plan != plan || journal.finished { fail invalid }
+        let failure: Option<Error> = try {
+            if source.identity < destination.identity {
+                acquire_transfer(source, path, mut journal)?
+                acquire_transfer(destination, path, mut journal)?
+            } else {
+                acquire_transfer(destination, path, mut journal)?
+                acquire_transfer(source, path, mut journal)?
+            }
+            verify_fence(source, destination, journal)?
+            copy_graph(source, destination, transfer, path, mut journal)?
+            .None
+        } catch {
+            Error { kind, message } => .Some(Error { kind, message }),
+            std.sys.IoError => .Some(Error { message: "transfer IO failed" }),
+        }
+        if failure is .Some(reason) {
+            if !journal.publishing.is_empty() || !journal.published.is_empty() || reason.kind is .Recovery {
+                fail Error { kind: .Recovery, message: "transfer incomplete; keep writers stopped, inspect $path and use --resume: ${reason.message}" }
+            }
+            release_transfer(source, destination, path, mut journal)?
+            clean_temp(path)
+            fail reason
+        }
+        release_transfer(source, destination, path, mut journal)?
+        journal.finished = true
+        save_journal(path, journal)?
+        Option.None
+    } catch {
+        Error { kind, message } => Option.Some(Error { kind, message }),
+    }
+    let _ = run_tool("rmdir", ["$dir/running"])?
+    if !std.sys.Fs.exists(path)? { let _ = run_tool("rmdir", [dir])? }
+    if result is .Some(err) { fail err }
+}

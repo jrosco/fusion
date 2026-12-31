@@ -28,6 +28,9 @@ priv struct Options {
 }
 
 priv fn parse_options(raw: [str]) -> Options fails { Error } {
+    if raw.len() >= 2 && raw[0] == "backend" && raw[1] == "migrate" {
+        return Options { args: raw.to_vec(), backend: .None, unprotect: false, json: false, plan_file: .None, parallelism: 1 }
+    }
     let plan_file: Option<str> = .None
     let parallelism: Option<u64> = .None
     let json = false
@@ -104,6 +107,7 @@ priv fn config_of(args: [str]) -> str {
 priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
+    u.push("  fusion backend migrate <stack>|--all --from <source> --to <destination> [--inventory a,b] [--dry-run|--resume]\n")
     u.push("  fusion backend install <type> <absolute-path> | list | info <type> | validate <profile> | init/status <profile> <stack>\n")
     u.push("  fusion init <backend>                  configure state backend (file, git or profile); writes fusion.json\n")
     u.push("  fusion plan show <file> [--json]       inspect a saved plan without provider calls\n")
