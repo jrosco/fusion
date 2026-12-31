@@ -127,6 +127,19 @@ or refresh the producer. Self-references, cycles, missing outputs and stale
 transitive pins fail closed. Reconcile upstream stacks first. `sources`,
 `outputs` and `protocol` are maintained by the engine, not config inputs.
 
+### JSON Schema
+
+Non-Blood config authors can validate their output against `core/schema.json`
+before handing it to the engine:
+
+```bash
+python3 config.py | check-jsonschema --schemafile core/schema.json
+```
+
+The schema describes the full `Vec<Stack>` wire format: every required field,
+every default, and the double-encoded `config` string. Blood configs using
+`fusion.run()` satisfy this automatically.
+
 ## 4. Config contract
 
 A config emits an array of `fusion.Stack` records. The shared SDK builds and
@@ -165,7 +178,43 @@ fusion plan ./fusion-config
    stdout (logs go to stderr).
 2. Config is the **source of truth**. The engine never mutates it; it only reverses the
    cloud to match it. State is a *record of what it did*, not a second source of truth.
-3. Use `fusion.run([fusion.stack("dev", resources)])` for `main` — it handles encode/write/exit-code.
+3. Use fusion.run([fusion.stack("dev", resources)]) for main — it handles encode/write/exit-code.
+
+### Plugin-ships-its-own-schema (recommended for plugin authors)
+
+A plugin should ship a typed Blood schema alongside its binary so config authors
+get compile-time safety without redefining types. The plugin directory includes
+a model/ package; configs import it via a Git-tagged dependency:
+
+```
+my-plugin/
+├── provider           # protocol v2 binary
+└── model/             # typed schema (Blood package)
+    ├── package.blood
+    └── model.blood    # enum Resource { ... }, fn id(), fn provider()
+```
+
+Config authors write:
+
+```blood
+// package.blood
+Dep { name: "my", source: .Git {
+    url: "https://github.com/me/my-provider.git",
+    tag: "v0.1.0", path: "my-plugin/model"
+}, caps: [] }
+
+// config.blood
+let b = my.Resource.Bucket { name: "assets", reg: "ap-southeast-2" }
+fusion.resource(my.id(b), "my/s3", b, fusion.Options {})
+```
+
+The schema lives with the plugin that owns it. The engine never sees the
+schema — it routes on provider alone and treats config as an opaque string.
+Non-Blood configs can reference the same model file as documentation and
+produce equivalent JSON without the Blood dependency.
+
+See [fusion-provider-examples](https://github.com/jrosco/fusion-provider-examples)
+for a complete Python plugin with a Blood schema package.
 
 ---
 
@@ -360,7 +409,9 @@ name → binary path:
 1. **Declare** resources as typed values (`model.Resource.<Kind> { … }`); `@derive(std.Json)`.
 2. **Emit** named stacks containing `{id, provider, config, depends_on}` where `config` is `std.json.encode(Resource)`.
 3. **Implement** one plugin binary per resource kind (`provider` = `<vendor>/<resource>`, e.g.
-   `aws/s3`), implementing the v2 metadata handshake and operations in §5.
+   `aws/s3`). The metadata handshake receives no prefix
+   (`metadata '{"protocols":[2]}'`); data ops use `v2`
+   (`v2 apply`, `v2 read`, `v2 plan`, `v2 destroy`). Full contract in §5.
 4. **Plan from observations** — the provider compares desired and live properties.
 5. **State is a record, not a source of truth.** Config leads; engine follows.
 6. **Idempotent writes, side-effect-free reads.** Credentials out of the wire.
