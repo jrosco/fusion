@@ -104,7 +104,7 @@ priv fn config_of(args: [str]) -> str {
 priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
-    u.push("  fusion backend install <type> <absolute-path> | list | info <type> | validate <profile>\n")
+    u.push("  fusion backend install <type> <absolute-path> | list | info <type> | validate <profile> | init/status <profile> <stack>\n")
     u.push("  fusion init <backend>                  configure state backend (file, git or profile); writes fusion.json\n")
     u.push("  fusion plan show <file> [--json]       inspect a saved plan without provider calls\n")
     u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
@@ -146,13 +146,24 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
             return 0
         }
         if args.len() > 0 && args[0] == "init" {
+            if args.len() > 2 || (args.len() == 2 && (options.backend is .Some || args[1].starts_with("-") || args[1].is_empty())) {
+                fail Error { kind: .Validation, message: "expected at most one backend selection" }
+            }
             let name = options.backend ?? (stack_of(args) ?? "")
-            if profile_name(name) { let _ = open_store(config, name)? }
+            if profile_name(name) {
+                experimental()?
+                let _ = open_store(config, name)?
+            }
             std.sys.Stdio.write_out(init_run(name)?)?
             return 0
         }
-        if selected != "file" && selected != "git" { fail Error { message: "external state not enabled" } }
-        let backend = if selected == "git" { StateBackend.Git } else { StateBackend.File }
+        let backend = if selected == "git" { StateBackend.Git } else if selected == "file" { StateBackend.File } else {
+            experimental()?
+            if options.plan_file is .Some || options.parallelism > 1 {
+                fail Error { kind: .Validation, message: "experimental backend requires serial execution without saved plans" }
+            }
+            StateBackend.External(open_store(config, selected)?)
+        }
         let approval = Approval {
             unprotect: options.unprotect,
             parallelism: options.parallelism,

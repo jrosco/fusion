@@ -15,6 +15,7 @@ priv fn file_lock(stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails
 
 priv fn verify_lock(backend: StateBackend, stack: str, token: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let actual = match backend {
+        .External(store) => return external_verify(store, stack, token)?,
         .Git => remote_tip("refs/fusion-locks/$stack")?,
         .File => std.sys.Fs.read_text(".fusion-state/$stack/.lock") catch { std.sys.IoError | std.Malformed => fail Error { kind: .Lock, message: "missing lock for $stack" } },
     }

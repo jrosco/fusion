@@ -74,5 +74,23 @@ priv fn backend_command(args: [str], config: Config) -> str needs { std.sys.Env,
         let _ = open_store(config, args[2])?
         return "validated backend ${args[2]}\n"
     }
-    fail Error { kind: .Validation, message: "expected backend install, list, info or validate" }
+    if args.len() == 4 && (args[1] == "init" || args[1] == "status") {
+        let store = open_store(config, args[2])?
+        if args[1] == "init" {
+            experimental()?
+            let _ = backend_call(store.bin, .Init { target: storage_target(store, args[3]) })?
+            return "initialized empty stack\n"
+        }
+        let current = control(store, args[3])?
+        let state = if current.head.is_empty() { "empty" } else { "populated" }
+        let lock = if current.guard.owner.is_empty() { "unlocked" } else { "locked" }
+        return "$state $lock\n"
+    }
+    fail Error { kind: .Validation, message: "expected backend install, list, info, validate, init or status" }
+}
+
+priv fn experimental() needs { std.sys.Env } fails { Error } {
+    if (std.sys.Env.var("FUSION_EXPERIMENTAL_BACKENDS") ?? "") != "1" {
+        fail Error { kind: .Validation, message: "external state disabled; disposable tests only (FUSION_EXPERIMENTAL_BACKENDS=1)" }
+    }
 }

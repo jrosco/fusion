@@ -74,7 +74,8 @@ priv fn migrate_state(backend: StateBackend, stack: str, base: str, lock: Option
     let .Some(token) = lock else { return "dry run: $summary" }
     verify_lock(backend, stack, token)?
     if read_head(backend, stack)? != base { fail Error { message: "state changed during migration" } }
-    let tip = write_snapshot(backend, stack, resources, base)?
+    let run = Run { backend: backend.clone(), stack: stack.clone(), lock: token.clone(), base: base.clone(), total: 1 }
+    let tip = checkpoint(run, resources, base)?
     publish(backend, stack, token)?
     "${summary}migrated -> $tip\n"
 }

@@ -68,3 +68,92 @@ priv fn backend_call(bin: str, operation: fusion_backend_protocol.Operation) -> 
     }
     response.result
 }
+
+
+priv struct Control {
+    head: str,
+    guard: fusion_backend_protocol.Guard,
+    receipt: str,
+}
+
+priv fn storage_target(store: Store, stack: str) -> fusion_backend_protocol.Target {
+    fusion_backend_protocol.Target { config: store.config.clone(), identity: store.identity.clone(), stack: stack.clone() }
+}
+
+priv fn control(store: Store, stack: str) -> Control needs { std.sys.Process } fails { Error } {
+    let result = backend_call(store.bin, .ReadHead { target: storage_target(store, stack) })?
+    let .Control { head, revision, owner, receipt } = result else { fail Error { message: "missing control" } }
+    Control { head, guard: fusion_backend_protocol.Guard { owner, revision }, receipt }
+}
+
+priv fn external_read(store: Store, stack: str, hash: str) -> str needs { std.sys.Process } fails { Error } {
+    let result = backend_call(store.bin, .ReadSnapshot { target: storage_target(store, stack), snapshot: hash.clone() })?
+    let .Snapshot { data, .. } = result else { fail Error { message: "missing external snapshot" } }
+    if sha256_hex(data) != hash { fail Error { message: "corrupt external snapshot" } }
+    data
+}
+
+priv fn external_lock(store: Store, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let current = control(store, stack)?
+    if !current.guard.owner.is_empty() { fail Error { kind: .Lock, message: "external stack locked" } }
+    let uuid = std.sys.Fs.read_text("/proc/sys/kernel/random/uuid") catch {
+        std.Malformed | std.sys.IoError => fail Error { message: "cannot generate lock owner" },
+    }
+    let owner = uuid.trim()
+    let _ = backend_call(store.bin, .Lock {
+        target: storage_target(store, stack), revision: current.guard.revision, owner: owner.clone(),
+    })?
+    owner
+}
+
+// The unique owner is stable for a run. Read its current revision for every
+// conditional operation, never borrow another writer's guard after lock loss.
+priv fn owned_control(store: Store, stack: str, token: str) -> Control needs { std.sys.Process } fails { Error } {
+    let current = control(store, stack)?
+    if token.is_empty() || current.guard.owner != token { fail Error { kind: .Lock, message: "lost external lock" } }
+    current
+}
+
+priv fn external_verify(store: Store, stack: str, token: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, token)?
+    let _ = backend_call(store.bin, .VerifyLock { target: storage_target(store, stack), guard: current.guard })?
+}
+
+priv fn external_unlock(store: Store, stack: str, token: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, token)?
+    let _ = backend_call(store.bin, .Unlock { target: storage_target(store, stack), guard: current.guard })?
+}
+
+priv fn external_write(store: Store, stack: str, guard: fusion_backend_protocol.Guard, data: str) -> fusion_backend_protocol.Operation {
+    .WriteSnapshot { target: storage_target(store, stack), guard: guard.clone(), snapshot: sha256_hex(data), data: data.clone() }
+}
+
+priv fn preflight(store: Store, stack: str, owner: str, desired: [Resource], base: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, owner)?
+    let data = std.json.encode(Snapshot { schema: 3, parent: base.clone(), stack: desired.to_vec() })
+    let operation = external_write(store, stack, current.guard, data)
+    if std.json.encode(fusion_backend_protocol.Request { protocol: 1, operation }).len() > 1048576 {
+        fail Error { kind: .Validation, message: "oversized external snapshot" }
+    }
+}
+
+priv fn external_commit(store: Store, run: Run, previous: str, hash: str, content: Option<str>) needs { std.sys.Process } fails { Error } {
+    let stack = run.stack.clone()
+    let owner = run.lock.clone()
+    let current = owned_control(store, stack, owner)?
+    if current.head != previous { fail Error { kind: .Recovery, message: "external HEAD moved under lock" } }
+    let parts: Vec<str> = [owner.clone(), current.guard.revision.clone(), hash.clone()]
+    let receipt = sha256_hex(std.json.encode(parts))
+    if content is .Some(data) {
+        let _ = backend_call(store.bin, external_write(store, stack, current.guard, data))?
+    }
+    let result = backend_call(store.bin, .Commit {
+        target: storage_target(store, stack), guard: current.guard, expected: previous.clone(),
+        snapshot: hash.clone(), receipt: receipt.clone(),
+    })?
+    let .Committed { guard, .. } = result else { fail Error { kind: .Recovery, message: "missing commit receipt" } }
+    let observed = control(store, stack) catch { Error => fail Error { kind: .Recovery, message: "cannot verify publication" } }
+    if observed.guard != guard || observed.head != hash || observed.receipt != receipt {
+        fail Error { kind: .Recovery, message: "external publication mismatch" }
+    }
+}

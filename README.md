@@ -210,7 +210,7 @@ Run commands from the workspace root. The CLI binary is still named `fusion`.
 | `engine/` | `fusion_engine` entry point, internal resources, snapshots and errors |
 | `engine/cli/` | Arguments, config decoding and rendering |
 | `engine/execution/` | Dependencies, references, planning and execution |
-| `backend_protocol/` | [State backend v1 wire SDK](BACKEND_PROTOCOL.md); no external CLI adapter yet |
+| `backend_protocol/` | [State backend v1 wire SDK](BACKEND_PROTOCOL.md); [experimental external adapter](STATE.md#experimental-external-backends) |
 | `engine/state/` | File and Git persistence, locking and migrations |
 | `engine/provider/` | Provider client and plugin registry |
 | `tests/` | Offline integration suite and isolated SDK consumer |

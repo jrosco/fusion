@@ -1051,4 +1051,103 @@ class Engine(unittest.TestCase):
             self.cli('init', ok=False)
         self.assertFalse((self.root/'.fusion-state').exists())
 
+    def test_backend_cycle(self):
+        self.backend_profile()
+        self.cli('apply', 'dev', '--auto-apply', ok=False)
+        self.assertFalse((self.root/'storage').exists())
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.cli('backend', 'init', 'lab', 'dev', ok=False)
+        self.assertIn('empty', self.cli('backend', 'status', 'lab', 'dev'))
+        self.apply()
+        self.assertIn('resources (2)', self.cli('show', 'dev'))
+        self.assertIn('schema 3', self.cli('state', 'version', 'dev'))
+        self.assertIn('unlocked', self.cli('backend', 'status', 'lab', 'dev'))
+        self.assertEqual(json.loads(self.cli('plan', 'dev', '--json'))['operations'], [])
+        self.desired(P)
+        self.apply()
+        self.cli('rollback', 'dev', '--auto-apply')
+        self.assertIn('resources (2)', self.cli('show', 'dev'))
+        self.cli('destroy', 'dev', '--auto-apply')
+        self.assertIn('resources (0)', self.cli('show', 'dev'))
+        self.assertFalse((self.root/'.fusion-state').exists())
+
+    def test_backend_gate(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.apply(ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
+        self.cli('plan', 'dev', '--out', 'deny.plan', ok=False)
+        self.cli('apply', 'dev', '--auto-apply', '--parallelism', '2', ok=False)
+        self.assertFalse(self.calls())
+        self.cli('init', 'file')
+        self.cli('apply', 'dev', '--auto-apply', '--state-backend', 'lab')
+        self.assertFalse((self.root/'.fusion-state').exists())
+
+    def test_backend_recovery(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.assertIn('[recovery]', self.apply(ok=False, DROP_REPLY='Committed'))
+        status = self.cli('backend', 'status', 'lab', 'dev')
+        self.assertIn('locked', status)
+        self.assertNotIn('unlocked', status)
+        self.assertIn('resources (1)', self.cli('show', 'dev'))
+        self.apply(ok=False)
+        self.assertFalse((self.root/'.fusion-state').exists())
+
+    def test_backend_corruption(self):
+        import sqlite3
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.apply()
+        db = sqlite3.connect(self.root/'storage/dev.db')
+        with db:
+            db.execute("UPDATE blobs SET data='{}' WHERE id=(SELECT head FROM control)")
+        db.close()
+        calls = self.calls()
+        self.assertIn('corrupt external snapshot', self.apply(ok=False))
+        self.assertEqual(self.calls(), calls)
+        self.assertIn('unlocked', self.cli('backend', 'status', 'lab', 'dev'))
+
+    def test_backend_frames(self):
+        for line in ['print("synthetic-marker")', 'print("x" * 1048578)',
+                     'print("{}\\n{}")', 'print("synthetic-marker", file=sys.stderr); sys.exit(1)']:
+            self.script('bad', '#!/usr/bin/python3\nimport sys\nsys.stdin.read()\n' + line + '\n')
+            out = self.cli('backend', 'install', 'bad', self.root/'bad', ok=False)
+            self.assertNotIn('synthetic-marker', out)
+        self.assertEqual(json.loads(self.cli('backend', 'list')), [])
+
+    def test_backend_large_frame(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        # Whitespace-free, above pipe capacity, but resolves to the same path.
+        self.profile['config']['root'] = '/./' * 30000 + str(self.root/'storage')
+        self.project.write_text(json.dumps(dict(backends=dict(lab=self.profile))))
+        self.assertIn('validated', self.cli('backend', 'validate', 'lab'))
+
+    def test_backend_duplicate_registry(self):
+        self.backend_profile()
+        path = self.root/'.fusion/backends/manifest.json'
+        path.write_text(path.read_text().replace('"name":', '"name":"local","name":'))
+        self.cli('backend', 'list', ok=False)
+
+    def test_backend_selection_guard(self):
+        self.backend_profile()
+        self.cli('init', 'file')
+        self.cli('init', 'lab', FUSION_EXPERIMENTAL_BACKENDS='0', ok=False)
+        self.cli('init', 'lab', 'oops', ok=False)
+        self.cli('init', 'lab', '--state-backend', 'file', ok=False)
+        self.assertEqual(json.loads(self.project.read_text())['backend'], 'file')
+
+    def test_backend_oversize_preflight(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        items = []
+        for i in range(11):
+            name = f'item{i}'
+            items.append(dict(resource(name), config=json.dumps({
+                'Item': dict(name=name, version=1, note='x' * 99000)})))
+        self.desired(*items)
+        self.assertIn('oversized external snapshot', self.apply(ok=False))
+        self.assertFalse(self.calls())
+        self.assertIn('empty unlocked', self.cli('backend', 'status', 'lab', 'dev'))
+
 unittest.main()

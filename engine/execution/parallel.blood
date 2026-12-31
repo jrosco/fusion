@@ -57,7 +57,8 @@ priv fn record(run: Run, mut progress: Progress, result: Completion) needs { std
     progress.completed += 1
     progress.output.push(result.output)
     if progress.completed < run.total {
-        let partial = write_snapshot(run.backend, run.stack, progress.working, run.base)?
+        let previous = if progress.last.is_empty() { run.base.clone() } else { progress.last.clone() }
+        let partial = checkpoint(run, progress.working, previous)?
         publish(run.backend, run.stack, run.lock)?
         if !progress.last.is_empty() && progress.last != partial { backend_remove_blob(run.backend, run.stack, progress.last)? }
         progress.last = partial

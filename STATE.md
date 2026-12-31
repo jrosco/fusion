@@ -1,18 +1,17 @@
 # State Backend
 
-File and Git are the only selectable backends. The [external backend contract](BACKEND_PROTOCOL.md)
-and isolated SDK do not enable remote plugins, transfer or any new state command.
+File and Git are built in. [External adapters](#experimental-external-backends) require explicit opt-in.
 
-Fusion state is **content-addressed**: every apply writes a snapshot blob whose filename is its hash, and a `HEAD` pointer records the current tip. The engine supports two backends controlled by `--state-backend`.
+Fusion state is **content-addressed**: every apply writes a snapshot blob whose filename is its hash, and a `HEAD` pointer records the current tip. The engine supports two built-in backends controlled by `--state-backend`.
 
-## Architecture
+## Built-in architecture
 
 ```
                    fusion apply dev
                         │
                ┌────────▼────────┐
                │ backend.blood    │  dispatch: read_head / write_snapshot / prune_history
-               │  StateBackend    │  enum { File, Git }
+               │  StateBackend    │  File / Git dispatch
                └───┬──────────┬──┘
           ┌────────▼──┐  ┌────▼─────────┐
           │ file       │  │ git          │
@@ -24,9 +23,9 @@ Each snapshot is a JSON object:
 
 ```json
 {
-  "schema": 1,
+  "schema": 3,
   "parent": "<previous-hash-or-empty>",
-  "stack": [ { "id": "role:app", "provider": "aws/iam", "config": "…" }, … ]
+  "stack": [ { "id": "role:app", "provider": "aws/iam", "protocol": 2, "config": "…" }, … ]
 }
 ```
 
@@ -50,7 +49,7 @@ fusion init --state-backend git
 fusion init --state-backend file
 ```
 
-The `--state-backend <backend>` CLI flag works on any command and **overrides** the
+The `--state-backend <backend>` CLI flag selects storage for state operations and **overrides** the
 persisted value for a single run without changing `fusion.json`:
 
 ```bash
@@ -59,7 +58,7 @@ fusion plan dev --state-backend git   # use git this once, don't touch fusion.js
 
 ### `fusion.json`
 
-The full engine configuration (both fields are optional):
+Minimal built-in settings (both optional):
 
 ```json
 {
@@ -70,8 +69,76 @@ The full engine configuration (both fields are optional):
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `backend` | `"file"` | `"file"` or `"git"` — which backend to use |
+| `backend` | `"file"` | `"file"`, `"git"` or a named external profile |
 | `state_retention` | `10` | How many snapshots to keep before pruning |
+
+## Experimental external backends
+
+**Disposable tests only (Linux/WSL).** Registration and validation execute trusted
+local binaries. Use stable absolute paths and a private HOME, not an untrusted
+checkout. Backends inherit the process environment; never give the fixture
+production credentials. Install records a path and digest, not a copy or a
+signature. Reinstall after reviewing a changed executable. Protect the executable
+and registry against modification; verification on selection is not sandboxing.
+
+Run `python3 tests/offline.py -k backend_` from the workspace to exercise the
+compiled CLI, mock resource provider and [SQLite test backend](tests/backend_fixture.py)
+in temporary homes. No daemon, installed CLI or live resources needed.
+
+For manual checks **in an empty disposable project with an isolated HOME**,
+place this in `fusion.json` (replace the root with an absolute scratch directory):
+
+```json
+{
+  "backend": "file",
+  "backends": {
+    "lab": {"type": "local", "config": {"root": "/absolute/scratch/storage"}}
+  }
+}
+```
+
+```sh
+# Use a private executable copy of tests/backend_fixture.py.
+fusion backend install local /absolute/scratch/backend_fixture.py
+fusion backend list
+fusion backend info local
+fusion backend validate lab
+export FUSION_EXPERIMENTAL_BACKENDS=1
+fusion backend init lab dev
+fusion backend status lab dev
+fusion init lab
+fusion init file
+fusion backend status lab dev
+```
+
+- Registration negotiates [backend v1](BACKEND_PROTOCOL.md) before replacing
+  an entry in `$HOME/.fusion/backends/manifest.json`. `list` and `info` return
+  registry JSON. They do not contact storage. `validate` checks a named profile
+  and obtains its storage identity without creating a stack. `status` reads the
+  selected stack's control record, not its contents. Both may access storage.
+- Profile and type names use lowercase ASCII letters, digits, `_` and `-`, no
+  leading hyphen. `file` and `git` are reserved. A profile has exactly `type`
+  and an object `config`. Do not store credentials here. Invalid, duplicate or
+  unknown settings fail closed. The plugin owns config-specific validation.
+- `backend init lab dev` explicitly creates an empty stack and refuses existing
+  state. `init lab` changes the active profile only; `--state-backend lab`
+  selects it for a single state command. Neither copies state. Initialize each
+  test stack separately. Never point an existing app at an empty store.
+- External selection and initialization require the opt-in. Only serial
+  execution is enabled. Saved plans are rejected; ordinary JSON reports work.
+  External pruning, cross-store transfer, manual unlock, cloud backends and
+  production qualification are **not** provided. Do not use `state migrate`
+  to move between stores. File and Git do not require an opt-in.
+- Each checkpoint verifies ownership, stores an immutable SHA-256 snapshot and
+  conditionally commits against the previous HEAD. The original run base remains
+  the snapshot parent. Check the returned revision and receipt by reading control.
+  Missing or corrupt blobs are errors, not empty state. Ambiguous writes stop
+  execution; never replay a cloud mutation. Check status and inspect the fixture's
+  `control` and `blobs` tables after stopping writers. An uncertain commit may
+  already have advanced HEAD. Leave the lock in place during investigation.
+- Preflight checks the encoded desired snapshot before dispatching mutations.
+  Outputs and intermediate states can grow beyond that estimate. Every frame is
+  checked again; an unpublishable post-mutation checkpoint requires recovery.
 
 ## File backend (default)
 

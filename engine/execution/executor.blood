@@ -25,7 +25,7 @@ priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], op
     let resolved = resolve_resources(backend, stack_name, desired)?
     let plan = prepare(resolved, current)?
     if options.plan_file is .Some(file) {
-        let context = PlanContext { backend, stack: stack_name.clone(), base, path: path.clone() }
+        let context = PlanContext { backend: backend.clone(), stack: stack_name.clone(), base, path: path.clone() }
         let saved = bind_plan(context, plan, resolved, current, std.sys.Clock.wall().ns)?
         save_plan(file, saved)?
     }
@@ -57,7 +57,8 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
         let observed = observe_stack(goal, current, approval)?
         if observed == current { return "no state changes\n" }
         verify_lock(backend, stack, lock)?
-        let tip = write_snapshot(backend, stack, observed, base)?
+        let obs = Run { backend: backend.clone(), stack: stack.clone(), lock: lock.clone(), base: base.clone(), total: 1 }
+        let tip = checkpoint(obs, observed, base)?
         publish(backend, stack, lock)?
         prune_history(backend, stack, retention)?
         return "state updated -> $tip (no cloud changes)\n"
@@ -83,7 +84,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     }
     let plan = prepare(desired, current)?
     if goal is .Apply { saved: .Some(saved), path, .. } {
-        let context = PlanContext { backend, stack: stack.clone(), base: base.clone(), path: path.clone() }
+        let context = PlanContext { backend: backend.clone(), stack: stack.clone(), base: base.clone(), path: path.clone() }
         verify_plan(saved, context, plan, desired, current)?
     }
     if plan.steps.len() == 0 && target.is_empty() { return plan.preview.clone() }
@@ -105,13 +106,14 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
     // Interactive approval may take minutes. Validate live inputs again if we waited.
     if goal is .Apply { saved: .Some(saved), path, .. } && (!approval.auto_apply || (plan.importing && !approval.auto_import)) {
-        let context = PlanContext { backend, stack: stack.clone(), base: base.clone(), path: path.clone() }
+        let context = PlanContext { backend: backend.clone(), stack: stack.clone(), base: base.clone(), path: path.clone() }
         verify_plan(saved, context, prepare(desired, current)?, desired, current)?
     }
     verify_sources(backend, stack, desired)?
-    let run = Run { backend, stack: stack.clone(), lock: lock.clone(), base: base.clone(), total: plan.steps.len() }
+    if backend is .External(store) { preflight(store, stack, lock, desired, base)? }
+    let run = Run { backend: backend.clone(), stack: stack.clone(), lock: lock.clone(), base: base.clone(), total: plan.steps.len() }
     let progress = execute_steps(run, plan.steps, desired, current, approval.parallelism)?
-    let tip = finalize(run, progress.working, desired, target) catch {
+    let tip = finalize(run, progress.last, progress.working, desired, target) catch {
         Error { message, .. } => fail Error { kind: .Recovery, message },
         std.sys.IoError => fail Error { kind: .Recovery, message: "failed to persist final checkpoint" },
     }
@@ -120,7 +122,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     "applied -> $tip\n${progress.output}"
 }
 
-priv fn finalize(run: Run, working: [Resource], desired: Vec<Resource>, target: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+priv fn finalize(run: Run, last: str, working: [Resource], desired: Vec<Resource>, target: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
     verify_lock(run.backend, run.stack, run.lock)?
     // Never restore stale output values from a historical snapshot.
     let final_state: Vec<Resource> = []
@@ -128,8 +130,12 @@ priv fn finalize(run: Run, working: [Resource], desired: Vec<Resource>, target: 
         let .Some(actual) = find_by_id(working, item.id) else { fail Error { kind: .Recovery, message: "incomplete state for ${item.id}" } }
         final_state.push(actual.clone())
     }
+    let previous = if last.is_empty() { run.base.clone() } else { last.clone() }
     let tip = if target.is_empty() || final_state != desired {
-        write_snapshot(run.backend, run.stack, final_state, run.base)?
+        checkpoint(run, final_state, previous)?
+    } else if run.backend is .External(store) {
+        external_commit(store, run, previous, target, .None)?
+        target.clone()
     } else {
         backend_write_head(run.backend, run.stack, target)?
         target.clone()
