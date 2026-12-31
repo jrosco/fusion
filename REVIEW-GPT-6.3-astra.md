@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01–02 merged ([#12](https://github.com/jrosco/fusion/pull/12), `1052e0f`). SB-03–04 merged ([#13](https://github.com/jrosco/fusion/pull/13), `de44c95`). SB-05–06 merged ([#14](https://github.com/jrosco/fusion/pull/14), `5c1cdfe`). SB-07 pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01–02 merged ([#12](https://github.com/jrosco/fusion/pull/12), `1052e0f`). SB-03–04 merged ([#13](https://github.com/jrosco/fusion/pull/13), `de44c95`). SB-05–06 merged ([#14](https://github.com/jrosco/fusion/pull/14), `5c1cdfe`). SB-07 merged ([#15](https://github.com/jrosco/fusion/pull/15), `e2a8b83`). SB-08–12 on hold.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1488,7 +1488,7 @@ These two workstreams have their own plans and acceptance criteria. Neither is r
 | Additional state backends | Backend plugin protocol, state migration, S3 locking and storage compatibility (5C, 5D, 5H). | `2026-12-31_105153-fusion-pluggable-state-backends-feature-plan.md` |
 | CI/CD approval workflows | Approved-plan execution, deployment policies, GitHub Actions, AWS OIDC and audit history (5F). | `2026-12-30_101518-fusion-phase-5f-cicd-approval-workflows-feature-plan.md` |
 
-#### Pluggable state backends — implementation pending review
+#### Pluggable state backends — SB-01–07 merged; SB-08–12 on hold
 
 - [x] SB-01: [v1 specification](BACKEND_PROTOCOL.md), identity and history boundaries, and Blood ↔ Python transport probe (1 MiB, backpressure, failure and timeout).
 - [x] SB-02: independent `fusion_backend_protocol` SDK (`caps: []`), negotiation and request-bound reply validation. Python vectors exercise every operation without the engine.
@@ -1497,7 +1497,17 @@ These two workstreams have their own plans and acceptance criteria. Neither is r
 - [x] SB-05: [conditional publication conformance](tests/backend_contract.py), competing CLI clients, parallel checkpointing and recovery precedence on mixed failures. Tested with disposable SQLite only.
 - [x] SB-06: external saved plans bind namespace, adapter digest, effective settings, base and producer heads. Rechecked after interactive approval; lock revisions excluded.
 - [x] SB-07: [dependency-aware transfer](STATE.md#moving-state-between-backends-sb-07). File, local Git and disposable SQLite tested in both directions. Preview, exact historical pins, journalled resume, stale-plan rejection and manual cutover. External inventories require operator attestation. Pruned or untranslatable chains are refused, not silently shortened.
-- [ ] SB-08: Amazon S3 implementation. External storage remains experimental pending release qualification.
+
+**Paused after SB-07 for hands-on testing.** Resume only on explicit request.
+File and Git remain built in. External storage is experimental; use disposable
+state. The [offline transfer suite](tests/backend_transfer.py) exercises the
+merged features without running a real application or accessing AWS.
+
+- [ ] SB-08 — Amazon S3 backend. Confirm language and repository before implementation. Test conditional writes, conflicts, access denial, lost acknowledgements and recovery offline. Live qualification requires separate approval.
+- [ ] SB-09 — State export, import and recovery. Protect private bundles against overwrite, verify scope and graph before restore, require a stopped writer and matching owner/revision for manual unlock, and start with report-only pruning.
+- [ ] SB-10 — MinIO and Cloudflare R2. Qualify each separately against the backend conformance suite; require native conditional writes.
+- [ ] SB-11 — HTTP backend. Require atomic ownership checks and conditional publication, not just object storage.
+- [ ] SB-12 — PostgreSQL backend. Test transaction isolation, competing writers and lost connections against the same contract.
 
 The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecycle rules. It does not require the S3 backend if suitable private state storage is already available.
 
