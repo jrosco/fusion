@@ -1,0 +1,159 @@
+namespace fusion_engine
+
+// Keep the input and output bounded even if a child writes before reading.
+// write_all can drain arbitrary stdout into a hidden buffer. Instead poll for
+// premature output when the pipe fills. The protocol requires EOF before reply.
+priv fn send_frame(mut child: std.sys.IoChild, body: [u8]) -> bool {
+    let offset: u64 = 0
+    let early = std.bytes.Bytes.new()
+    let waits: u64 = 0
+    while offset < body.len {
+        let count = child.write_some(body[offset..body.len]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+            std.sys.IoError => return false,
+        }
+        if count == 0 {
+            waits += 1
+            if waits > 3000 { return false }
+            let read = child.read_stdout_within(mut early, 10000000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                std.sys.IoError => return false,
+            }
+            if read == 0 || early.len() > 0 { return false }
+        }
+        offset += count
+    }
+    true
+}
+
+priv fn exchange_frame(bin: str, body: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    cmd.timeout_ns = 30000000000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch { std.sys.IoError => return .None }
+    if !send_frame(mut child, body) { child.abort(); return .None }
+    child.close_stdin()
+    let buffer = std.bytes.Bytes.new()
+    loop {
+        let count = child.read_stdout_some(mut buffer) catch { std.sys.IoError => { child.abort(); return .None } }
+        if buffer.len() > 1048577 { child.abort(); return .None }
+        if count == 0 { break }
+    }
+    let status = child.wait() catch { std.sys.IoError => return .None }
+    if status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    let text = buffer.to_str() catch { std.Malformed => return .None }
+    if text.ends_with("\n") { return .Some(text[0..text.len()-1].clone()) }
+    .Some(text)
+}
+
+priv fn backend_call(bin: str, operation: fusion_backend_protocol.Operation) -> fusion_backend_protocol.Reply needs { std.sys.Process } fails { Error } {
+    let request = fusion_backend_protocol.Request { protocol: 1, operation: operation.clone() }
+    let body = std.json.encode(request)
+    if fusion_backend_protocol.parse_request(body) is .None { fail Error { kind: .Validation, message: "invalid or oversized backend request" } }
+    let mutating = operation is .Init || operation is .Lock || operation is .Unlock || operation is .WriteSnapshot || operation is .Commit
+    let invalid = if mutating {
+        Error { kind: .Recovery, message: "uncertain backend write; inspect control before retrying" }
+    } else { Error { message: "invalid backend response or process failure" } }
+    let .Some(text) = exchange_frame(bin, body) else { fail invalid }
+    let .Some(response) = fusion_backend_protocol.parse_response(request, text) else { fail invalid }
+    if response.result is .Failure { code, .. } {
+        // Never render backend-controlled messages, state or arbitrary codes.
+        if code == "Uncertain" { fail invalid }
+        if code == "Absent" && operation is .ReadHead { fail Error { message: "absent stack; explicitly initialize it first" } }
+        if code == "Busy" || code == "LostLock" || code == "RevisionConflict" {
+            fail Error { kind: .Lock, message: "backend ownership or revision conflict" }
+        }
+        fail Error { message: "backend rejected operation" }
+    }
+    response.result
+}
+
+
+priv struct Control {
+    head: str,
+    guard: fusion_backend_protocol.Guard,
+    receipt: str,
+}
+
+priv fn storage_target(store: Store, stack: str) -> fusion_backend_protocol.Target {
+    fusion_backend_protocol.Target { config: store.config.clone(), identity: store.identity.clone(), stack: stack.clone() }
+}
+
+priv fn control(store: Store, stack: str) -> Control needs { std.sys.Process } fails { Error } {
+    let result = backend_call(store.bin, .ReadHead { target: storage_target(store, stack) })?
+    let .Control { head, revision, owner, receipt } = result else { fail Error { message: "missing control" } }
+    Control { head, guard: fusion_backend_protocol.Guard { owner, revision }, receipt }
+}
+
+priv fn external_read(store: Store, stack: str, hash: str) -> str needs { std.sys.Process } fails { Error } {
+    let result = backend_call(store.bin, .ReadSnapshot { target: storage_target(store, stack), snapshot: hash.clone() })?
+    let .Snapshot { data, .. } = result else { fail Error { message: "missing external snapshot" } }
+    if sha256_hex(data) != hash { fail Error { message: "corrupt external snapshot" } }
+    data
+}
+
+priv fn external_lock(store: Store, stack: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let current = control(store, stack)?
+    if !current.guard.owner.is_empty() { fail Error { kind: .Lock, message: "external stack locked" } }
+    let uuid = std.sys.Fs.read_text("/proc/sys/kernel/random/uuid") catch {
+        std.Malformed | std.sys.IoError => fail Error { message: "cannot generate lock owner" },
+    }
+    let owner = uuid.trim()
+    let _ = backend_call(store.bin, .Lock {
+        target: storage_target(store, stack), revision: current.guard.revision, owner: owner.clone(),
+    })?
+    owner
+}
+
+// The unique owner is stable for a run. Read its current revision for every
+// conditional operation, never borrow another writer's guard after lock loss.
+priv fn owned_control(store: Store, stack: str, token: str) -> Control needs { std.sys.Process } fails { Error } {
+    let current = control(store, stack)?
+    if token.is_empty() || current.guard.owner != token { fail Error { kind: .Lock, message: "lost external lock" } }
+    current
+}
+
+priv fn external_verify(store: Store, stack: str, token: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, token)?
+    let _ = backend_call(store.bin, .VerifyLock { target: storage_target(store, stack), guard: current.guard })?
+}
+
+priv fn external_unlock(store: Store, stack: str, token: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, token)?
+    let _ = backend_call(store.bin, .Unlock { target: storage_target(store, stack), guard: current.guard })?
+}
+
+priv fn external_write(store: Store, stack: str, guard: fusion_backend_protocol.Guard, data: str) -> fusion_backend_protocol.Operation {
+    .WriteSnapshot { target: storage_target(store, stack), guard: guard.clone(), snapshot: sha256_hex(data), data: data.clone() }
+}
+
+priv fn preflight(store: Store, stack: str, owner: str, desired: [Resource], base: str) needs { std.sys.Process } fails { Error } {
+    let current = owned_control(store, stack, owner)?
+    let data = std.json.encode(Snapshot { schema: 3, parent: base.clone(), stack: desired.to_vec() })
+    let operation = external_write(store, stack, current.guard, data)
+    if std.json.encode(fusion_backend_protocol.Request { protocol: 1, operation }).len() > 1048576 {
+        fail Error { kind: .Validation, message: "oversized external snapshot" }
+    }
+}
+
+priv fn external_commit(store: Store, run: Run, previous: str, hash: str, content: Option<str>) needs { std.sys.Process } fails { Error } {
+    let stack = run.stack.clone()
+    let owner = run.lock.clone()
+    let current = owned_control(store, stack, owner)?
+    if current.head != previous { fail Error { kind: .Recovery, message: "external HEAD moved under lock" } }
+    let parts: Vec<str> = [owner.clone(), current.guard.revision.clone(), hash.clone()]
+    let receipt = sha256_hex(std.json.encode(parts))
+    if content is .Some(data) {
+        let _ = backend_call(store.bin, external_write(store, stack, current.guard, data))?
+    }
+    let result = backend_call(store.bin, .Commit {
+        target: storage_target(store, stack), guard: current.guard, expected: previous.clone(),
+        snapshot: hash.clone(), receipt: receipt.clone(),
+    })?
+    let .Committed { guard, .. } = result else { fail Error { kind: .Recovery, message: "missing commit receipt" } }
+    let observed = control(store, stack) catch { Error => fail Error { kind: .Recovery, message: "cannot verify publication" } }
+    if observed.guard != guard || observed.head != hash || observed.receipt != receipt {
+        fail Error { kind: .Recovery, message: "external publication mismatch" }
+    }
+}

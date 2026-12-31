@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01 and SB-02 pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01–02 merged ([#12](https://github.com/jrosco/fusion/pull/12), `1052e0f`). SB-03–04 pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1492,7 +1492,9 @@ These two workstreams have their own plans and acceptance criteria. Neither is r
 
 - [x] SB-01: [v1 specification](BACKEND_PROTOCOL.md), identity and history boundaries, and Blood ↔ Python transport probe (1 MiB, backpressure, failure and timeout).
 - [x] SB-02: independent `fusion_backend_protocol` SDK (`caps: []`), negotiation and request-bound reply validation. Python vectors exercise every operation without the engine.
-- [ ] SB-03 onward: registration, profiles, runtime adapter, concurrency, saved-plan binding, transfer and storage implementations. Only File and Git are selectable today.
+- [x] SB-03: separate backend registry, v1 negotiation, executable digest checks and named profiles. `init` selects a validated profile without creating a stack.
+- [x] SB-04: [experimental adapter](STATE.md#experimental-external-backends), explicit stack initialization, conditional publication and disposable SQLite fixture. Offline cases cover serial checkpoints, rollback, failed acknowledgements, changed binaries, corrupt blobs and frame limits.
+- [ ] SB-05–07: qualify concurrency and recovery, bind saved plans and verify transfer before removing the external deployment gate. S3 and other storage implementations follow separately.
 
 The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecycle rules. It does not require the S3 backend if suitable private state storage is already available.
 

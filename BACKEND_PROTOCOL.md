@@ -1,8 +1,7 @@
 # Fusion state backend protocol 1
 
-SB-01 specifies an external storage interface, **not** a new CLI backend.
-File and Git remain built in. Neither `fusion init` nor plugin installation
-currently selects external storage. This interface is independent of [provider
+The [experimental CLI adapter](STATE.md#experimental-external-backends) implements
+this protocol for disposable tests. File and Git remain built in. This interface is independent of [provider
 v2](PROTOCOL.md), snapshot schema 3 and report schema 1. No provider calls,
 credentials, deployment policy or snapshot decoding belong in the wire SDK.
 
@@ -30,8 +29,9 @@ using `spawn_io`, piped stdin, `write_all`, close, drain and wait with a 1.5 s
 child deadline. It exercises a Python child, a full-size body, early output
 larger than a pipe, overflow, timeout and failed exit. This proves transport
 feasibility on Ubuntu, **not** production sandboxing: `write_all` can internally
-buffer early output. The future engine adapter must enforce its memory budget
-throughout duplex IO, not just check length after capture.
+buffer early output. The engine instead uses nonblocking `write_some`, checks for
+early output under backpressure, discards stderr and stops reading when the
+frame limit is exceeded. It never puts snapshot bytes in argv.
 
 ## JSON grammar
 

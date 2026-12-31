@@ -68,9 +68,10 @@ priv fn bind_plan(context: PlanContext, plan: ExecutionPlan, desired: [Resource]
             observations.push(sha256_hex(std.json.encode(response)))
         }
     }
-    let backend = match context.backend { .File => "file", .Git => "git" }
+    let backend = match context.backend { .File => "file", .Git => "git", .External => fail stale("external backend not supported") }
     let location = match context.backend {
         .File => run_tool("pwd", ["-P"])?,
+        .External => fail stale("external backend not supported"),
         .Git => git(["remote", "get-url", "origin"])?,
     }
     if read_head(context.backend, context.stack)? != context.base { fail stale("HEAD moved during planning") }
