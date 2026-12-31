@@ -1075,8 +1075,8 @@ class Engine(unittest.TestCase):
         self.backend_profile()
         self.cli('backend', 'init', 'lab', 'dev')
         self.apply(ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
-        self.cli('plan', 'dev', '--out', 'deny.plan', ok=False)
-        self.cli('apply', 'dev', '--auto-apply', '--parallelism', '2', ok=False)
+        self.cli('plan', 'dev', '--out', 'deny.plan', ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
+        self.cli('apply', 'dev', '--auto-apply', '--parallelism', '2', ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
         self.assertFalse(self.calls())
         self.cli('init', 'file')
         self.cli('apply', 'dev', '--auto-apply', '--state-backend', 'lab')
@@ -1149,5 +1149,196 @@ class Engine(unittest.TestCase):
         self.assertIn('oversized external snapshot', self.apply(ok=False))
         self.assertFalse(self.calls())
         self.assertIn('empty unlocked', self.cli('backend', 'status', 'lab', 'dev'))
+
+
+    def external(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.desired(P, resource('peer'), C)
+
+    def published(self):
+        import sqlite3
+        db = sqlite3.connect(self.root/'storage/dev.db')
+        try:
+            return [json.loads(data) for data, in db.execute(
+                'SELECT data FROM blobs WHERE id=(SELECT head FROM control)')]
+        finally:
+            db.close()
+
+    def wave(self, **kwargs):
+        return self.cli('apply', 'dev', '--parallelism', '2', '--auto-apply',
+                        TRACE='1', BARRIER='1', **kwargs)
+
+    def test_backend_parallel_order(self):
+        self.external()
+        self.wave()
+        events = (self.root/'events').read_text().splitlines()
+        self.assertCountEqual(events[:2], ['start parent', 'start peer'])
+        self.assertEqual(events[2:], ['finish peer', 'finish parent', 'start child', 'finish child'])
+        snap, = self.published()
+        self.assertEqual(snap['parent'], '')
+        self.assertCountEqual([item['id'] for item in snap['stack']], ['parent', 'peer', 'child'])
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'populated unlocked')
+        self.cli('destroy', 'dev', '--parallelism', '2', '--auto-apply')
+        self.assertLess(self.calls().index('destroy child'), self.calls().index('destroy parent'))
+
+    def test_backend_parallel_peer_failure(self):
+        self.external()
+        self.wave(ok=False, FAIL='apply:peer')
+        snap, = self.published()
+        self.assertEqual([item['id'] for item in snap['stack']], ['parent'])
+        self.assertNotIn('apply child', self.calls())
+        self.apply()
+        self.assertEqual(self.calls().count('apply parent'), 1)
+
+    def test_backend_parallel_failed_publication(self):
+        self.external()
+        self.assertIn('[recovery]', self.wave(ok=False, DROP_REPLY='Committed'))
+        self.assertCountEqual(self.calls(), ['apply peer', 'apply parent'])
+        self.assertEqual(len(self.published()[0]['stack']), 1)
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'populated locked')
+
+    def test_backend_parallel_conflict(self):
+        self.external()
+        self.assertIn('[recovery]', self.wave(ok=False, REFUSE_COMMIT='1'))
+        self.assertCountEqual(self.calls(), ['apply peer', 'apply parent'])
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+
+    def test_backend_final_failure(self):
+        self.external()
+        self.desired(P)
+        self.assertIn('[recovery]', self.apply(ok=False, REFUSE_COMMIT='1'))
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+        self.assertEqual(self.calls(), ['apply parent'])
+
+
+    def test_backend_parallel_double_failure(self):
+        self.external()
+        err = self.wave(ok=False, REFUSE_COMMIT='1', FAIL='apply:peer')
+        self.assertIn('[recovery]', err)
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+        self.assertNotIn('apply child', self.calls())
+
+    def pending_writer(self, *args):
+        import select
+        proc = sp.Popen([BIN, 'apply', 'dev', *args], cwd=self.root, env=self.env,
+                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.assertTrue(select.select([proc.stdout], [], [], 8)[0])
+        self.assertIn('mock:', proc.stdout.readline())
+        return proc
+
+    def test_backend_writer_exclusion(self):
+        self.external()
+        self.cli('backend', 'init', 'lab', 'other')
+        proc = self.pending_writer()
+        self.assertIn('[lock]', self.apply(ok=False))
+        self.assertFalse(self.calls())
+        original = (self.root/'desired').read_text()
+        (self.root/'desired').write_text(json.dumps([dict(name='other', resources=[resource('independent')])]))
+        self.cli('apply', 'other', '--auto-apply')
+        (self.root/'desired').write_text(original)
+        _, err = proc.communicate('y\n', timeout=12)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertCountEqual(self.calls(), ['apply ' + name for name in ('independent', 'parent', 'peer', 'child')])
+
+
+    def test_backend_saved_roundtrip(self):
+        self.external()
+        report = self.save_plan()
+        path = self.root/'deploy.fplan'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(str(self.root), path.read_text())
+        self.assertNotIn('fixture:', path.read_text())
+        self.assertEqual(report, json.loads(self.cli('plan', 'show', path, '--json')))
+        self.cli('apply', 'dev', '--plan', path, '--parallelism', '2', '--auto-apply')
+        calls = self.calls()
+        self.assertEqual(len(calls), 3)
+        self.assertIn('stale', self.apply_plan(ok=False))
+        self.assertEqual(self.calls(), calls)
+
+    def test_backend_saved_namespace(self):
+        self.external()
+        # Same CLI, profile, config bytes, stack name and empty HEAD. Only the
+        # validated physical namespace changes beneath the symlink.
+        link = self.root/'alias'
+        link.symlink_to(self.root/'storage')
+        self.profile['config']['root'] = str(link)
+        self.project.write_text(json.dumps(dict(backend='lab', backends=dict(lab=self.profile))))
+        self.save_plan()
+        link.unlink()
+        link.symlink_to(self.root/'second')
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.assertIn('stale', self.apply_plan(ok=False))
+        self.assertFalse(self.calls())
+
+    def test_backend_saved_adapter(self):
+        self.external()
+        self.save_plan()
+        self.script('store', (self.root/'store').read_text() + '\n# rebuilt adapter\n')
+        self.cli('backend', 'install', 'local', self.root/'store')
+        self.assertIn('stale', self.apply_plan(ok=False))
+        self.assertFalse(self.calls())
+
+    def test_backend_saved_settings(self):
+        self.external()
+        self.save_plan()
+        cfg = json.loads(self.project.read_text())
+        cfg['state_retention'] += 1
+        self.project.write_text(json.dumps(cfg))
+        self.assertIn('stale', self.apply_plan(ok=False))
+        self.assertFalse(self.calls())
+
+    def test_backend_saved_approval(self):
+        self.external()
+        self.save_plan()
+        proc = self.pending_writer('--plan', 'deploy.fplan')
+        self.script('replacement', (self.root/'store').read_text() + '\n# replacement\n')
+        self.cli('backend', 'install', 'local', self.root/'replacement')
+        _, err = proc.communicate('y\n', timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('stale', err)
+        self.assertFalse(self.calls())
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty unlocked')
+
+    def test_backend_saved_source(self):
+        self.external()
+        self.cli('backend', 'init', 'lab', 'network')
+        self.source()
+        self.consumer()
+        self.save_plan()
+        self.cli('refresh', 'network', '--auto-apply', UID_VALUE='changed')
+        self.assertIn('stale', self.apply_plan(ok=False))
+        self.assertFalse((self.root/'object-app').exists())
+
+    def test_backend_saved_override(self):
+        self.external()
+        cfg = json.loads(self.project.read_text())
+        cfg['backends']['mirror'] = dict(type='local', config=dict(root=str(self.root/'other')))
+        self.project.write_text(json.dumps(cfg))
+        self.cli('backend', 'init', 'mirror', 'dev')
+        self.save_plan()
+        err = self.cli('apply', 'dev', '--plan', 'deploy.fplan', '--state-backend', 'mirror',
+                       '--auto-apply', ok=False)
+        self.assertIn('stale', err)
+        self.assertFalse(self.calls())
+        self.assertEqual(self.cli('backend', 'status', 'mirror', 'dev').strip(), 'empty unlocked')
+
+    def test_backend_lock_successor(self):
+        import sqlite3
+        self.external()
+        proc = self.pending_writer('--parallelism', '2')
+        db = sqlite3.connect(self.root/'storage/dev.db')
+        try:
+            with db:
+                db.execute("UPDATE control SET owner='successor', revision='next'")
+            _, err = proc.communicate('y\n', timeout=10)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('lock', err)
+            self.assertFalse(self.calls())
+            self.assertEqual(db.execute('SELECT owner,revision,head FROM control').fetchone(),
+                             ('successor', 'next', ''))
+        finally:
+            db.close()
 
 unittest.main()

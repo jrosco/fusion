@@ -8,7 +8,11 @@ priv struct BackendEntry {
     digest: str,
 }
 
+@derive(Eq)
 priv struct Store {
+    profile: str,
+    kind: str,
+    digest: str,
     bin: str,
     config: str,
     identity: str,
@@ -45,7 +49,10 @@ priv fn open_store(config: Config, name: str) -> Store needs { std.sys.Fs, std.s
             check_backend(entry)?
             let reply = backend_call(entry.bin, .Validate { config: profile.config.clone() })?
             let .Validated { identity } = reply else { fail Error { message: "backend validation failed" } }
-            return Store { bin: entry.bin.clone(), config: profile.config.clone(), identity }
+            return Store {
+                profile: name.clone(), kind: profile.kind.clone(), digest: entry.digest.clone(),
+                bin: entry.bin.clone(), config: profile.config.clone(), identity,
+            }
         }
     }
     fail Error { message: "backend not installed" }

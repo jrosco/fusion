@@ -75,7 +75,14 @@ if operation in ('apply', 'destroy'):
             with (root/'events').open('a') as events:
                 print(event,name,file=events)
             if event == 'start':
-                time.sleep(0.25)
+                if os.getenv('BARRIER') and name in ('parent', 'peer'):
+                    expected = 'finish peer' if name == 'parent' else 'start parent'
+                    deadline = time.monotonic() + 5
+                    while expected not in (root/'events').read_text().splitlines():
+                        assert time.monotonic() < deadline
+                        time.sleep(0.01)
+                else:
+                    time.sleep(0.25)
     if os.getenv('FAIL') == operation + ':' + name:
         reply(ok=False,error=dict(code='Failed',message='forced failure',retryable=False))
 if operation == 'apply':

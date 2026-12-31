@@ -159,9 +159,6 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
         }
         let backend = if selected == "git" { StateBackend.Git } else if selected == "file" { StateBackend.File } else {
             experimental()?
-            if options.plan_file is .Some || options.parallelism > 1 {
-                fail Error { kind: .Validation, message: "experimental backend requires serial execution without saved plans" }
-            }
             StateBackend.External(open_store(config, selected)?)
         }
         let approval = Approval {

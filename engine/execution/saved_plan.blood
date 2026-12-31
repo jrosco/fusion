@@ -40,6 +40,19 @@ priv fn fingerprint(path: str) -> str needs { std.sys.Fs } fails { Error } {
     sha256_hex(bytes)
 }
 
+// Re-resolve after interactive approval. The selected profile may be a CLI
+// override. Never bind the transient owner/revision acquired during apply.
+priv fn store_location(store: Store, stack: str, settings: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+    let active = open_store(settings, store.profile) catch {
+        Error | std.sys.IoError => fail stale("cannot revalidate backend"),
+    }
+    if active != store { fail stale("backend changed while planning") }
+    let parts: Vec<str> = [
+        "backend-v1", active.kind, active.identity, stack.clone(), active.digest, active.config,
+    ]
+    std.json.encode(parts)
+}
+
 priv fn bind_plan(context: PlanContext, plan: ExecutionPlan, desired: [Resource], current: [Resource], issued: i64) -> SavedPlan needs { Client, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
     let providers: Vec<str> = []
     let seen: Vec<str> = []
@@ -68,17 +81,18 @@ priv fn bind_plan(context: PlanContext, plan: ExecutionPlan, desired: [Resource]
             observations.push(sha256_hex(std.json.encode(response)))
         }
     }
-    let backend = match context.backend { .File => "file", .Git => "git", .External => fail stale("external backend not supported") }
+    let settings = read_engine_config()?
+    let backend = match context.backend { .File => "file", .Git => "git", .External => "external" }
     let location = match context.backend {
         .File => run_tool("pwd", ["-P"])?,
-        .External => fail stale("external backend not supported"),
+        .External(store) => store_location(store, context.stack, settings)?,
         .Git => git(["remote", "get-url", "origin"])?,
     }
     if read_head(context.backend, context.stack)? != context.base { fail stale("HEAD moved during planning") }
     let body = SavedPlan {
         issued_ns: issued, backend, location: sha256_hex(location), base: context.base.clone(),
         engine: fingerprint("/proc/self/exe")?, config: fingerprint(context.path)?,
-        manifest: sha256_hex(std.json.encode(inputs)), settings: sha256_hex(std.json.encode(read_engine_config()?)),
+        manifest: sha256_hex(std.json.encode(inputs)), settings: sha256_hex(std.json.encode(settings)),
         providers, observations, steps, report: report(context.stack, plan, desired, current),
     }
     let checksum = sha256_hex(std.json.encode(body))

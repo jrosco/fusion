@@ -225,6 +225,7 @@ blood check && blood test
 blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate --entry fusion_backend_protocol.parse_request --entry fusion_backend_protocol.parse_response --entry fusion_backend_protocol.negotiate
 python3 tests/backend_transport.py
 python3 tests/backend_sdk.py
+python3 tests/backend_contract.py
 python3 tests/offline.py
 ```
 
