@@ -1,0 +1,193 @@
+namespace fusion_backend_protocol
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Target {
+    config: str,
+    identity: str,
+    stack: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Guard {
+    owner: str,
+    revision: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Request {
+    protocol: u64,
+    operation: Operation,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub enum Operation {
+    Metadata { protocols: Vec<u64> },
+    Validate { config: str },
+    Init { target: Target },
+    ReadHead { target: Target },
+    ReadSnapshot { target: Target, snapshot: str },
+    WriteSnapshot { target: Target, guard: Guard, snapshot: str, data: str },
+    Lock { target: Target, revision: str, owner: str },
+    VerifyLock { target: Target, guard: Guard },
+    Commit { target: Target, guard: Guard, expected: str, snapshot: str, receipt: str },
+    Unlock { target: Target, guard: Guard },
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Response {
+    protocol: u64,
+    result: Reply,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub enum Reply {
+    Metadata { capabilities: Vec<str> },
+    Validated { identity: str },
+    Initialized { revision: str },
+    Control { head: str, revision: str, owner: str, receipt: str },
+    Snapshot { snapshot: str, data: str },
+    Stored { snapshot: str },
+    Locked { guard: Guard },
+    Verified { guard: Guard },
+    Committed { guard: Guard, head: str, receipt: str },
+    Unlocked { revision: str },
+    Failure { code: str, message: str, retryable: bool },
+}
+
+priv fn required() -> Vec<str> {
+    ["validate", "init", "read_head", "read_snapshot", "write_snapshot", "lock", "verify_lock", "commit", "unlock"]
+}
+
+pub fn negotiate(protocols: [u64]) -> Response {
+    for version in protocols {
+        if version == 1 { return Response { protocol: 1, result: .Metadata { capabilities: required() } } }
+    }
+    Response { protocol: 1, result: .Failure {
+        code: "UnsupportedProtocol", message: "backend protocol 1 required", retryable: false,
+    } }
+}
+
+priv fn compatible(names: [str]) -> bool {
+    if names.len() > 64 { return false }
+    for i in 0..names.len() {
+        if names[i].is_empty() { return false }
+        for j in 0..i { if names[i] == names[j] { return false } }
+    }
+    for capability in required() {
+        let found = false
+        for name in names { if name == capability { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+// Typed decoding alone need not reject repeated keys. Wire arrays contain
+// only scalars; opaque config is a separate adapter-owned document.
+priv fn unique(value: std.json.Value) -> bool {
+    if value is .Object { keys, values } {
+        if std.buf.len(keys) > 16 { return false }
+        for i in 0..std.buf.len(keys) {
+            for j in 0..i { if std.buf.get(keys, i) == std.buf.get(keys, j) { return false } }
+            if !unique(std.buf.get(values, i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn frame(body: str) -> bool {
+    if body.len() > 1048576 || body.contains("\r") || body.contains("\n") { return false }
+    let value = std.json.Value.parse(body) catch { std.json.Bad => return false }
+    unique(value)
+}
+
+priv fn settings(config: str) -> bool {
+    let value = std.json.Value.parse(config) catch { std.json.Bad => return false }
+    value.is_object()
+}
+
+priv fn valid_target(target: Target) -> bool {
+    let stack = target.stack.clone()
+    if stack.is_empty() || stack == "." || stack == ".." { return false }
+    for i in 0..stack.len() {
+        let b = stack.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !letter && !(b >= 48 && b <= 57) && b != 45 && b != 46 && b != 95 { return false }
+    }
+    !target.identity.is_empty() && settings(target.config)
+}
+
+priv fn valid_guard(guard: Guard) -> bool {
+    !guard.owner.is_empty() && !guard.revision.is_empty()
+}
+
+priv fn valid(operation: Operation) -> bool {
+    match operation {
+        .Metadata { protocols } => protocols.len() > 0,
+        .Validate { config } => settings(config),
+        .Init { target } => valid_target(target),
+        .ReadHead { target } => valid_target(target),
+        .ReadSnapshot { target, snapshot } => valid_target(target) && !snapshot.is_empty(),
+        .WriteSnapshot { target, guard, snapshot, data } => {
+            valid_target(target) && valid_guard(guard) && !snapshot.is_empty() && !data.is_empty()
+        },
+        .Lock { target, revision, owner } => valid_target(target) && !revision.is_empty() && !owner.is_empty(),
+        .VerifyLock { target, guard } => valid_target(target) && valid_guard(guard),
+        .Commit { target, guard, snapshot, receipt, .. } => {
+            valid_target(target) && valid_guard(guard) && !snapshot.is_empty() && !receipt.is_empty()
+        },
+        .Unlock { target, guard } => valid_target(target) && valid_guard(guard),
+    }
+}
+
+priv fn advanced(previous: Guard, current: Guard) -> bool {
+    current.owner == previous.owner && !current.revision.is_empty() && current.revision != previous.revision
+}
+
+priv fn accepts(operation: Operation, reply: Reply) -> bool {
+    if reply is .Failure { code, message, retryable } {
+        if code.is_empty() || message.is_empty() { return false }
+        if !retryable { return true }
+        return code == "Unavailable" && (operation is .Validate || operation is .ReadHead || operation is .ReadSnapshot || operation is .VerifyLock)
+    }
+    match operation {
+        .Metadata { protocols } => {
+            if reply is .Metadata { capabilities } {
+                for version in protocols { if version == 1 { return compatible(capabilities) } }
+            }
+            false
+        },
+        .Validate => reply is .Validated { identity } && !identity.is_empty(),
+        .Init => reply is .Initialized { revision } && !revision.is_empty(),
+        .ReadHead => {
+            reply is .Control { revision, head, receipt, .. } && !revision.is_empty() && head.is_empty() == receipt.is_empty()
+        },
+        .ReadSnapshot { snapshot, .. } => reply is .Snapshot { snapshot: id, data } && snapshot == id && !data.is_empty(),
+        .WriteSnapshot { snapshot, .. } => reply is .Stored { snapshot: id } && snapshot == id,
+        .Lock { owner, revision, .. } => reply is .Locked { guard } && advanced(Guard { owner: owner.clone(), revision: revision.clone() }, guard),
+        .VerifyLock { guard, .. } => reply is .Verified { guard: actual } && actual == guard,
+        .Commit { guard, snapshot, receipt, .. } => {
+            reply is .Committed { guard: next, head, receipt: token } && advanced(guard, next) && head == snapshot && token == receipt
+        },
+        .Unlock { guard, .. } => reply is .Unlocked { revision } && !revision.is_empty() && guard.revision != revision,
+    }
+}
+
+pub fn parse_request(body: str) -> Option<Request> {
+    if !frame(body) { return .None }
+    let request: Request = std.json.decode(body) catch { std.json.Bad => return .None }
+    if request.protocol != 1 || !valid(request.operation) { return .None }
+    .Some(request)
+}
+
+pub fn parse_response(request: Request, body: str) -> Option<Response> {
+    if request.protocol != 1 || !valid(request.operation) || !frame(body) { return .None }
+    let response: Response = std.json.decode(body) catch { std.json.Bad => return .None }
+    if response.protocol != 1 || !accepts(request.operation, response.result) { return .None }
+    .Some(response)
+}

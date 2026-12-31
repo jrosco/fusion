@@ -1,5 +1,8 @@
 # State Backend
 
+File and Git are the only selectable backends. The [external backend contract](BACKEND_PROTOCOL.md)
+and isolated SDK do not enable remote plugins, transfer or any new state command.
+
 Fusion state is **content-addressed**: every apply writes a snapshot blob whose filename is its hash, and a `HEAD` pointer records the current tip. The engine supports two backends controlled by `--state-backend`.
 
 ## Architecture

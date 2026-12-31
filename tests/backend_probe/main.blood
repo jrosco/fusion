@@ -1,0 +1,29 @@
+namespace probe
+
+// Test-only relay. Capture no diagnostics or partial results on failure.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() != 3 { return 1 }
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576 })
+    let line = reader.next_line() catch { std.sys.IoError | std.Malformed | std.io.TooLong => return 1 }
+    let .Some(body) = line else { return 1 }
+    let cmd = std.sys.command(args[0])
+    std.sys.arg(mut cmd, args[1])
+    std.sys.arg(mut cmd, args[2])
+    cmd.timeout_ns = 1500000000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch { std.sys.IoError => return 2 }
+    child.write_all(body) catch { std.sys.IoError => { child.abort(); return 3 } }
+    child.close_stdin()
+    let buffer = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_some(mut buffer) catch { std.sys.IoError => { child.abort(); return 4 } }
+        if buffer.len() > 1048577 { child.abort(); return 5 }
+        if n == 0 { break }
+    }
+    let status = child.wait() catch { std.sys.IoError => return 6 }
+    if status != (std.sys.Exit.Code { code: 0 }) { return 7 }
+    std.sys.Stdio.write_out(buffer.view_of()) catch { std.sys.IoError => return 8 }
+    0
+}

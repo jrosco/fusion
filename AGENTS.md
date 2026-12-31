@@ -20,6 +20,9 @@ for the wire contract and [STATE.md](STATE.md) before changing state or locking.
 
 ## Code layout and style
 
+Keep `backend_protocol/` independent (`caps: []`). Its v1 wire contract is
+[BACKEND_PROTOCOL.md](BACKEND_PROTOCOL.md), not the provider argv interface.
+
 Run Blood commands from the workspace root. `core/` (`namespace fusion`) is
 an independently consumable configuration SDK. Keep it free of engine and
 provider dependencies. `protocol/` (`namespace fusion_protocol`) is the shared
@@ -57,7 +60,9 @@ the Linux tests create their own disposable Git repositories.
 
 ```sh
 blood check && blood test && python3 tests/offline.py
-blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate --entry fusion_backend_protocol.parse_request --entry fusion_backend_protocol.parse_response --entry fusion_backend_protocol.negotiate
+python3 tests/backend_transport.py
+python3 tests/backend_sdk.py
 ```
 
 The offline suite builds `fusion_engine.main` in a temporary directory and uses mock

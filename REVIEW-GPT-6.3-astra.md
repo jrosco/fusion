@@ -1,6 +1,6 @@
 # Fusion — IaC Engine Code Review
 
-> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E pending review.**
+> **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01 and SB-02 pending review.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.
 >
@@ -1485,14 +1485,20 @@ These two workstreams have their own plans and acceptance criteria. Neither is r
 
 | Workstream | Scope | Local plan in `.hermes/plans/` |
 | --- | --- | --- |
-| Additional state backends | Backend plugin protocol, state migration, S3 locking and storage compatibility (5C, 5D, 5H). | `2026-12-30_100513-fusion-phase-5-feature-plan.md` |
+| Additional state backends | Backend plugin protocol, state migration, S3 locking and storage compatibility (5C, 5D, 5H). | `2026-12-31_105153-fusion-pluggable-state-backends-feature-plan.md` |
 | CI/CD approval workflows | Approved-plan execution, deployment policies, GitHub Actions, AWS OIDC and audit history (5F). | `2026-12-30_101518-fusion-phase-5f-cicd-approval-workflows-feature-plan.md` |
+
+#### Pluggable state backends — implementation pending review
+
+- [x] SB-01: [v1 specification](BACKEND_PROTOCOL.md), identity and history boundaries, and Blood ↔ Python transport probe (1 MiB, backpressure, failure and timeout).
+- [x] SB-02: independent `fusion_backend_protocol` SDK (`caps: []`), negotiation and request-bound reply validation. Python vectors exercise every operation without the engine.
+- [ ] SB-03 onward: registration, profiles, runtime adapter, concurrency, saved-plan binding, transfer and storage implementations. Only File and Git are selectable today.
 
 The CI/CD plan builds on the core engine’s saved plans, JSON output and lifecycle rules. It does not require the S3 backend if suitable private state storage is already available.
 
 ## Phase 6 — Architecture and SDK standardisation
 
-**6A–6D merged; 6E pending review.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
+**6A–6E merged.** Define resource management once in Fusion. Providers define cloud resources and translate them to API calls. An application should be able to put resources from different providers in one stack and give any of them dependencies and deletion protection without learning provider-specific helpers.
 
 **Pre-1.0 policy:** Breaking changes are acceptable. Update the engine, AWS provider and example together rather than maintaining deprecated helpers, compatibility adapters or historical binaries. Version the contracts and reject unsupported input before mutation. Never treat unreadable or incompatible state as an empty stack, discard a stored guard silently or reset a user’s state during an upgrade.
 

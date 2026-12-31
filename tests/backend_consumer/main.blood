@@ -1,0 +1,20 @@
+namespace consumer
+
+// Two-line codec harness, not a backend. Only metadata needs no supplied reply.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576 })
+    let first = reader.next_line() catch { std.sys.IoError | std.Malformed | std.io.TooLong => return 1 }
+    let .Some(body) = first else { return 1 }
+    let .Some(request) = fusion_backend_protocol.parse_request(body) else { return 1 }
+    let second = reader.next_line() catch { std.sys.IoError | std.Malformed | std.io.TooLong => return 1 }
+    let answer = if second is .Some(line) {
+        let .Some(response) = fusion_backend_protocol.parse_response(request, line) else { return 1 }
+        response
+    } else {
+        let .Metadata { protocols } = request.operation else { return 1 }
+        fusion_backend_protocol.negotiate(protocols)
+    }
+    let result = "${std.json.encode(request)}\n${std.json.encode(answer)}\n"
+    std.sys.Stdio.write_out(result) catch { std.sys.IoError => return 2 }
+    0
+}
