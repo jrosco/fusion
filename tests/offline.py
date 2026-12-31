@@ -1076,7 +1076,7 @@ class Engine(unittest.TestCase):
         self.cli('backend', 'init', 'lab', 'dev')
         self.apply(ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
         self.cli('plan', 'dev', '--out', 'deny.plan', ok=False)
-        self.cli('apply', 'dev', '--auto-apply', '--parallelism', '2', ok=False)
+        self.cli('apply', 'dev', '--auto-apply', '--parallelism', '2', ok=False, FUSION_EXPERIMENTAL_BACKENDS='0')
         self.assertFalse(self.calls())
         self.cli('init', 'file')
         self.cli('apply', 'dev', '--auto-apply', '--state-backend', 'lab')
@@ -1149,5 +1149,97 @@ class Engine(unittest.TestCase):
         self.assertIn('oversized external snapshot', self.apply(ok=False))
         self.assertFalse(self.calls())
         self.assertIn('empty unlocked', self.cli('backend', 'status', 'lab', 'dev'))
+
+
+    def external(self):
+        self.backend_profile()
+        self.cli('backend', 'init', 'lab', 'dev')
+        self.desired(P, resource('peer'), C)
+
+    def published(self):
+        import sqlite3
+        db = sqlite3.connect(self.root/'storage/dev.db')
+        try:
+            return [json.loads(data) for data, in db.execute(
+                'SELECT data FROM blobs WHERE id=(SELECT head FROM control)')]
+        finally:
+            db.close()
+
+    def wave(self, **kwargs):
+        return self.cli('apply', 'dev', '--parallelism', '2', '--auto-apply',
+                        TRACE='1', BARRIER='1', **kwargs)
+
+    def test_backend_parallel_order(self):
+        self.external()
+        self.wave()
+        events = (self.root/'events').read_text().splitlines()
+        self.assertCountEqual(events[:2], ['start parent', 'start peer'])
+        self.assertEqual(events[2:], ['finish peer', 'finish parent', 'start child', 'finish child'])
+        snap, = self.published()
+        self.assertEqual(snap['parent'], '')
+        self.assertCountEqual([item['id'] for item in snap['stack']], ['parent', 'peer', 'child'])
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'populated unlocked')
+        self.cli('destroy', 'dev', '--parallelism', '2', '--auto-apply')
+        self.assertLess(self.calls().index('destroy child'), self.calls().index('destroy parent'))
+
+    def test_backend_parallel_peer_failure(self):
+        self.external()
+        self.wave(ok=False, FAIL='apply:peer')
+        snap, = self.published()
+        self.assertEqual([item['id'] for item in snap['stack']], ['parent'])
+        self.assertNotIn('apply child', self.calls())
+        self.apply()
+        self.assertEqual(self.calls().count('apply parent'), 1)
+
+    def test_backend_parallel_failed_publication(self):
+        self.external()
+        self.assertIn('[recovery]', self.wave(ok=False, DROP_REPLY='Committed'))
+        self.assertCountEqual(self.calls(), ['apply peer', 'apply parent'])
+        self.assertEqual(len(self.published()[0]['stack']), 1)
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'populated locked')
+
+    def test_backend_parallel_conflict(self):
+        self.external()
+        self.assertIn('[recovery]', self.wave(ok=False, REFUSE_COMMIT='1'))
+        self.assertCountEqual(self.calls(), ['apply peer', 'apply parent'])
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+
+    def test_backend_final_failure(self):
+        self.external()
+        self.desired(P)
+        self.assertIn('[recovery]', self.apply(ok=False, REFUSE_COMMIT='1'))
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+        self.assertEqual(self.calls(), ['apply parent'])
+
+
+    def test_backend_parallel_double_failure(self):
+        self.external()
+        err = self.wave(ok=False, REFUSE_COMMIT='1', FAIL='apply:peer')
+        self.assertIn('[recovery]', err)
+        self.assertEqual(self.cli('backend', 'status', 'lab', 'dev').strip(), 'empty locked')
+        self.assertNotIn('apply child', self.calls())
+
+    def pending_writer(self, *args):
+        import select
+        proc = sp.Popen([BIN, 'apply', 'dev', *args], cwd=self.root, env=self.env,
+                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.assertTrue(select.select([proc.stdout], [], [], 8)[0])
+        self.assertIn('mock:', proc.stdout.readline())
+        return proc
+
+    def test_backend_writer_exclusion(self):
+        self.external()
+        self.cli('backend', 'init', 'lab', 'other')
+        proc = self.pending_writer()
+        self.assertIn('[lock]', self.apply(ok=False))
+        self.assertFalse(self.calls())
+        original = (self.root/'desired').read_text()
+        (self.root/'desired').write_text(json.dumps([dict(name='other', resources=[resource('independent')])]))
+        self.cli('apply', 'other', '--auto-apply')
+        (self.root/'desired').write_text(original)
+        _, err = proc.communicate('y\n', timeout=12)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertCountEqual(self.calls(), ['apply ' + name for name in ('independent', 'parent', 'peer', 'child')])
 
 unittest.main()

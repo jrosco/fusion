@@ -110,6 +110,12 @@ priv fn batch_size(steps: [Operation], start: u64, width: u64, forward: [Level],
 
 priv fn finish_one(run: Run, step: Operation, mut progress: Progress) needs { Client, std.sys.Fs, std.sys.Process } fails { Error } {
     let result = execute_one(step)?
+    checkpoint_result(run, mut progress, result)?
+}
+
+// Once the provider succeeded, any persistence failure requires recovery,
+// even if another worker returns an ordinary rejection in the same wave.
+priv fn checkpoint_result(run: Run, mut progress: Progress, result: Completion) needs { std.sys.Fs, std.sys.Process } fails { Error } {
     record(run, mut progress, result) catch {
         Error { message, .. } => fail Error { kind: .Recovery, message },
         std.sys.IoError => fail Error { kind: .Recovery, message: "failed to checkpoint completed mutation" },
@@ -132,11 +138,10 @@ priv fn execute_steps(run: Run, steps: [Operation], desired: [Resource], current
             let failures: Vec<Option<Error>> = std.tasks.for_n_bounded(count, count) { index =>
                 try {
                     let result = execute_one(steps[start + index])?
-                    shared.with { mut state => record(run, mut state, result)? }
+                    shared.with { mut state => checkpoint_result(run, mut state, result)? }
                     .None
                 } catch {
                     Error { kind, message } => .Some(Error { kind, message }),
-                    std.sys.IoError => .Some(Error { kind: .Recovery, message: "checkpoint write failed" }),
                 }
             }
             progress = std.sync.Mutex.into_inner(move shared)

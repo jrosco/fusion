@@ -91,7 +91,7 @@ elif op == 'WriteSnapshot':
     db.commit()
     reply('Stored', snapshot=snapshot)
 elif op == 'Commit':
-    if args['expected'] != head or not blob:
+    if os.getenv('REFUSE_COMMIT') or args['expected'] != head or not blob:
         fail('RevisionConflict')
     head, receipt = snapshot, args['receipt']
     result = ('Committed', dict(guard=dict(owner=owner, revision=new), head=head, receipt=receipt))
