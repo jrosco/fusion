@@ -1,0 +1,34 @@
+namespace fusion_backend_protocol
+
+test "metadata requires v1 and all storage capabilities" {
+    let request = Request { protocol: 1, operation: .Metadata { protocols: [2, 1] } }
+    let response = negotiate([2, 1])
+    assert parse_request(std.json.encode(request)) == .Some(request.clone())
+    assert parse_response(request, std.json.encode(response)) == .Some(response)
+    assert negotiate([2]).result is .Failure { .. }
+    let partial = Response { protocol: 1, result: .Metadata { capabilities: ["commit"] } }
+    assert parse_response(request, std.json.encode(partial)) is .None
+}
+
+test "reject unsafe targets and malformed envelopes" {
+    let target = Target { config: "{}", identity: "store", stack: "../dev" }
+    let request = Request { protocol: 1, operation: .ReadHead { target } }
+    assert parse_request(std.json.encode(request)) is .None
+    assert parse_request("{\"protocol\":1,\"operation\":{\"Metadata\":{\"protocols\":[1],\"extra\":0}}}") is .None
+    assert parse_request("{\"protocol\":1,\"protocol\":1,\"operation\":{\"Metadata\":{\"protocols\":[1]}}}") is .None
+}
+
+test "only accept a commit receipt for this owner, snapshot and a new revision" {
+    let guard = Guard { owner: "op1", revision: "r2" }
+    let target = Target { config: "{}", identity: "fixture:west", stack: "dev" }
+    let request = Request { protocol: 1, operation: .Commit {
+        target, guard: guard.clone(), expected: "", snapshot: "s1", receipt: "c1",
+    } }
+    let stale = Response { protocol: 1, result: .Committed { guard, head: "s1", receipt: "c1" } }
+    assert parse_response(request, std.json.encode(stale)) is .None
+    assert parse_response(request, std.json.encode(negotiate([1]))) is .None
+    let failure = Response { protocol: 1, result: .Failure {
+        code: "Unavailable", message: "busy", retryable: true,
+    } }
+    assert parse_response(request, std.json.encode(failure)) is .None
+}

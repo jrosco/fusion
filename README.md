@@ -210,6 +210,7 @@ Run commands from the workspace root. The CLI binary is still named `fusion`.
 | `engine/` | `fusion_engine` entry point, internal resources, snapshots and errors |
 | `engine/cli/` | Arguments, config decoding and rendering |
 | `engine/execution/` | Dependencies, references, planning and execution |
+| `backend_protocol/` | [State backend v1 wire SDK](BACKEND_PROTOCOL.md); no external CLI adapter yet |
 | `engine/state/` | File and Git persistence, locking and migrations |
 | `engine/provider/` | Provider client and plugin registry |
 | `tests/` | Offline integration suite and isolated SDK consumer |
@@ -221,7 +222,9 @@ Place Blood tests beside the code they exercise. Run `blood test --list` to chec
 
 ```sh
 blood check && blood test
-blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate
+blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.stack --entry fusion.resource --entry fusion.literal --entry fusion.output_ref --entry fusion_protocol.parse_request --entry fusion_protocol.negotiate --entry fusion_backend_protocol.parse_request --entry fusion_backend_protocol.parse_response --entry fusion_backend_protocol.negotiate
+python3 tests/backend_transport.py
+python3 tests/backend_sdk.py
 python3 tests/offline.py
 ```
 

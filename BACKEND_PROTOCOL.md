@@ -50,7 +50,7 @@ unless otherwise specified. IDs and revisions are opaque, compared exactly.
 Metadata requires no environment or storage. `protocols` is a nonempty array
 of unsigned version numbers; offer 1 or receive UnsupportedProtocol. The outer
 version identifies this envelope. Require all nine distinct string capabilities
-above. Ignore additional capability names; listing and pruning are not v1 calls.
+above. Allow at most 64 names. Ignore additional capability names; listing and pruning are not v1 calls.
 
 `config` is an opaque string containing a JSON object (adapter validates keys
 and rejects duplicates; no embedded credentials). `target` is an object with
@@ -101,7 +101,7 @@ initialization. Never automatically initialize during a failed read.
 
 Storage identity is adapter-defined, deterministic, non-secret and independent
 of aliases and credentials. Compare `(type, identity, stack)` tuples, not joined
-paths. Stack is a single safe segment, never a path. Reject ambiguous aliases,
+paths. Stack is one nonempty ASCII segment `[A-Za-z0-9_.-]+`, excluding `.` and `..`. Reject ambiguous aliases,
 empty or traversal segments and unverified equivalence. File uses a physical
 state root; Git needs a verified repository identity, not just the remote name.
 For S3 canonicalize endpoint, partition, region, verified bucket owner, bucket
@@ -148,3 +148,18 @@ active heads; `state migrate` is an explicit same-store upgrade, not transfer.
 Read back all mappings and bytes before publishing. Partial multi-stack publication
 is not atomic: keep destinations inactive and writers fenced until verified
 resume and explicit cutover. Invalidate prior plans. No provider or config calls.
+
+## Blood SDK (SB-02)
+
+Depend on `fusion_backend_protocol` at path `backend_protocol` with `caps: []`.
+Use `std.json.encode` on `Request` or `Response`. Strip the optional final LF
+before `parse_request(body)` or `parse_response(request, body)`. Both return
+`Option`: None is invalid, **not** an absent namespace. A parsed `Failure` is
+still an error. Use `negotiate(protocols)` for Metadata. For other operations
+the caller supplies storage semantics, including config validation, digest
+verification, identity and atomic ownership checks. The codec checks shape,
+version, field constraints and matching replies, not the remote state itself.
+
+Run `python3 tests/backend_sdk.py` to build [a consumer](tests/backend_consumer/main.blood)
+with only this package and exercise every operation against Python vectors,
+including the examples above. Its two-input harness is not an adapter.
