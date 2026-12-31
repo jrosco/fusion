@@ -124,8 +124,19 @@ fusion backend status lab dev
   state. `init lab` changes the active profile only; `--state-backend lab`
   selects it for a single state command. Neither copies state. Initialize each
   test stack separately. Never point an existing app at an empty store.
-- External selection and initialization require the opt-in. Only serial
-  execution is enabled. Saved plans are rejected; ordinary JSON reports work.
+- External selection and initialization require the opt-in. Parallel apply,
+  destroy and rollback accept `--parallelism 1..32` (default 1). A single
+  checkpoint writer drains successful peers. If a peer fails and a checkpoint
+  also fails, recovery takes precedence. Inspect every in-flight mutation.
+- External saved plans (`plan --out`, `apply --plan`) bind the protocol,
+  backend type, validated namespace, stack, executable digest and selected
+  profile settings by digest, plus the usual project settings, base HEAD,
+  observations and source pins. The engine rechecks the registry and identity
+  under lock and after interactive approval. Use the same `--state-backend`
+  selection for both commands. A profile alias is not a storage identity.
+  Transient lock owners and revisions are excluded because acquiring a lock
+  changes them. Regenerate plans after switching stores or binaries.
+- This remains for disposable tests only.
   External pruning, cross-store transfer, manual unlock, cloud backends and
   production qualification are **not** provided. Do not use `state migrate`
   to move between stores. File and Git do not require an opt-in.
