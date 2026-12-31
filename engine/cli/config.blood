@@ -25,7 +25,7 @@ priv fn distinct_keys(value: std.json.Value) fails { Error } {
     if !value.is_object() { return }
     let seen: Vec<str> = []
     for field in object_entries(value.clone()) {
-        for name in seen { if name == field.key { fail Error { kind: .Validation, message: "duplicate key in fusion.json" } } }
+        for name in seen { if name == field.key { fail Error { kind: .Validation, message: "duplicate JSON key" } } }
         seen.push(field.key.clone())
         distinct_keys(field.value)?
     }

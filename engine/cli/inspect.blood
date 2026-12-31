@@ -1,0 +1,52 @@
+namespace fusion_engine
+
+// Syntax only: producer resources and outputs are checked during planning.
+priv fn check_reference_shape(value: std.json.Value, stack: str) fails { Error } {
+    if value.is_array() {
+        for child in list_items(value.clone()) { check_reference_shape(child, stack)? }
+    }
+    if !value.is_object() { return }
+    let fields = object_entries(value.clone())
+    for field in fields {
+        if field.key == "StackOutput" {
+            let invalid = Error { kind: .Validation, message: "invalid StackOutput in $stack" }
+            let pin: fusion.StackOutput = std.json.decode(std.json.encode(field.value)) catch { std.json.Bad => fail invalid }
+            if fields.len() != 1 || invalid_source_name(pin.stack) || pin.stack == stack || pin.resource.is_empty() || pin.output.is_empty() {
+                fail invalid
+            }
+        } else { check_reference_shape(field.value, stack)? }
+    }
+}
+
+priv fn inspect_contract(action: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.sys.Nonzero } {
+    if action == "validate" {
+        let stacks = load_stacks(path)?
+        if stacks.is_empty() { fail Error { kind: .Validation, message: "no stacks declared" } }
+        for stack in stacks {
+            let _ = order_resources(find_resources(stacks, stack.name)?)?
+            for item in stack.resources {
+                let invalid = Error { kind: .Validation, message: "expected JSON object in config for ${item.id}" }
+                let body = std.json.Value.parse(item.config) catch { std.json.Bad => fail invalid }
+                if !body.is_object() { fail invalid }
+                distinct_keys(body)?
+                check_reference_shape(body, stack.name)?
+            }
+        }
+        return "valid manifest: ${stacks.len()} stack(s)\n"
+    }
+    if action == "test" {
+        let metadata = negotiate("test", path)?
+        return "${std.json.encode(metadata)}\n"
+    }
+    let plugin = installed_plugin(path)?
+    let response = negotiate(path, plugin.bin)?
+    if !fusion_protocol.supports(response, "schema") { fail Error { kind: .Provider, message: "schema not advertised" } }
+    let command = std.sys.command(plugin.bin)
+    std.sys.timeout(mut command, read_engine_config()?.provider_timeout_ms * 1000000)
+    for arg in fusion_protocol.schema_arguments() { std.sys.arg(mut command, arg) }
+    let invalid = Error { kind: .Provider, message: "provider schema unavailable or invalid" }
+    let result = std.sys.Process.run_status(command) catch { std.sys.IoError => fail invalid }
+    if result.timed_out || !(result.status is .Code { code: 0 }) { fail invalid }
+    let .Some(schema) = fusion_protocol.schema_document(result.stdout) else { fail invalid }
+    "${schema}\n"
+}

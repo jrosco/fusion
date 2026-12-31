@@ -1,0 +1,10 @@
+namespace fusion_protocol
+
+test "optional schema takes no payload and requires an object" {
+    assert is_schema_request(schema_arguments())
+    assert !is_schema_request(["schema"])
+    assert !is_schema_request(["v2", "schema", "{}"])
+    let result = SchemaResponse { protocol: 2, ok: true, schema: "{}" }
+    assert schema_document(std.json.encode(result)) == .Some("{}")
+    assert schema_document(std.json.encode(SchemaResponse { schema: "[]", ..result })) is .None
+}

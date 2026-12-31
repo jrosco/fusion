@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/jrosco/fusion/blob/main/core/schema.json",
+  "$id": "https://raw.githubusercontent.com/jrosco/fusion/main/core/schema.json",
   "title": "Fusion Stack Manifest",
-  "description": "The JSON a config emits on stdout. Validated by the engine before planning.",
+  "description": "Structural checks for config stdout. Fusion validates graphs and reference syntax separately. Defaults are annotations.",
   "type": "array",
   "items": {
     "$ref": "#/$defs/stack"
@@ -10,7 +10,10 @@
   "$defs": {
     "stack": {
       "type": "object",
-      "required": ["name", "resources"],
+      "required": [
+        "name",
+        "resources"
+      ],
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -20,13 +23,19 @@
         },
         "resources": {
           "type": "array",
-          "items": { "$ref": "#/$defs/resource" }
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
         }
       }
     },
     "resource": {
       "type": "object",
-      "required": ["id", "provider", "config"],
+      "required": [
+        "id",
+        "provider",
+        "config"
+      ],
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -41,18 +50,28 @@
         },
         "config": {
           "type": "string",
-          "description": "Double-encoded JSON: an outer JSON string whose value is another JSON object (the provider payload)."
+          "description": "Double-encoded JSON: an outer JSON string whose value is another JSON object (the provider payload).",
+          "minLength": 1,
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object"
+          }
         },
         "depends_on": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "Explicit resource IDs this resource must be applied after."
         },
         "lifecycle": {
           "type": "object",
           "additionalProperties": false,
-          "default": { "prevent_destroy": false, "retain_on_delete": false },
+          "default": {
+            "prevent_destroy": false,
+            "retain_on_delete": false
+          },
           "properties": {
             "prevent_destroy": {
               "type": "boolean",
@@ -63,6 +82,20 @@
               "type": "boolean",
               "default": false,
               "description": "Forget from state without calling the provider to destroy."
+            }
+          },
+          "not": {
+            "required": [
+              "prevent_destroy",
+              "retain_on_delete"
+            ],
+            "properties": {
+              "prevent_destroy": {
+                "const": true
+              },
+              "retain_on_delete": {
+                "const": true
+              }
             }
           }
         }

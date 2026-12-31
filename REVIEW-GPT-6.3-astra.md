@@ -1,5 +1,7 @@
 # Fusion — IaC Engine Code Review
 
+> **Protocol onboarding (pending review):** [Config validation](docs/configs.md), [provider handshake checks](docs/providers.md) and [optional schema discovery](PROTOCOL.md#optional-schema-discovery). No change to required v2 capabilities or backend roadmap.
+
 > **Implementation tracker — Phases 1–4 and Phase 5 core merged. Phase 6A merged ([#7](https://github.com/jrosco/fusion/pull/7), `41ca0d0`). Phase 6B merged ([#8](https://github.com/jrosco/fusion/pull/8), `3e52792`). Phase 6C merged ([#9](https://github.com/jrosco/fusion/pull/9), `6d8181c`). Phase 6D merged ([AWS #3](https://github.com/jrosco/fusion-provider-aws/pull/3), `cb5777f`). Phase 6E merged ([example #2](https://github.com/jrosco/fusion-example/pull/2), `e04b15f`). SB-01–02 merged ([#12](https://github.com/jrosco/fusion/pull/12), `1052e0f`). SB-03–04 merged ([#13](https://github.com/jrosco/fusion/pull/13), `de44c95`). SB-05–06 merged ([#14](https://github.com/jrosco/fusion/pull/14), `5c1cdfe`). SB-07 merged ([#15](https://github.com/jrosco/fusion/pull/15), `e2a8b83`). SB-08–12 on hold.**
 >
 > [Phase 5 PR #5](https://github.com/jrosco/fusion/pull/5) · Merged at `273e96c` · See §11 for scope. Original findings and line numbers are historical.

@@ -1,70 +1,42 @@
 # Fusion — Protocol & Contract Specification
 
-This is the single contract that defines how **configs**, **the engine**, and **plugins**
-talk to each other. Read this before writing a config, a plugin, or touching the engine.
+Choose the contract by **what your executable does**. Fusion starts a new
+process for each call. A non-Blood author does not need to link the engine.
 
-Fusion is an Infrastructure-as-Code engine: you declare the *desired* state as typed
-values, and the engine reconciles the cloud to it, tracking everything through an
-append-only, content-addressed history.
+## 1. Who sends what?
 
----
+| I am writing… | Fusion supplies | My executable writes to stdout |
+| --- | --- | --- |
+| [A configuration](docs/configs.md) | No arguments | One JSON array of named stacks |
+| [A resource provider](docs/providers.md) | Separate argv strings, **not stdin** | One v2 JSON reply |
+| [A storage backend](BACKEND_PROTOCOL.md) | One v1 JSON object on stdin, no arguments | One v1 JSON reply |
 
-## 1. The three artifacts
+Keep logs on stderr. Never pass credentials in a payload. Executables are trusted
+programs. **`metadata` has no prefix. All other resource provider calls start
+with `v2`**, including optional `import` and `schema`. Backend protocol 1,
+resource protocol 2, state schema 3 and JSON plan schema 1 are independent.
 
-| Artifact | What it is | Where it lives | Authority |
-|---|---|---|---|
-| **config** | Your infrastructure, declared as typed Blood | your app repo (`config.blood`) | compiled to a binary |
-| **engine** | The schema-agnostic reconciler (`fusion`) | one frozen binary | shipped separately |
-| **plugin** | A binary per resource kind that does the real work | installed globally | one binary per resource |
-
-Config, CLI and plugins remain separate processes. Blood config programs and
-the CLI share the `fusion` declaration types in `core/`. Other languages can
-emit the same JSON without linking the SDK. The engine alone owns state.
-
----
+Start with the [local file walkthrough](docs/getting-started.md). Use the
+[call table](#calls) as the reference when implementing a resource provider.
 
 ## 2. The resource model
 
 `fusion.Resource` wraps the provider-specific payload with identity, provider,
-dependencies and lifecycle. The AWS model below illustrates a provider payload,
-not a generic Fusion resource. Provider authors own its schema and validation.
+dependencies and lifecycle. Its decoded shape and
+validation belong to the provider. `id` is the stable logical identity within
+a stack. `provider` selects an installed executable, not a language or package.
+Changing the ID may schedule a deletion and creation. For the walkthrough the
+payload **before** encoding is:
 
-```blood
-pub enum Resource {
-    Bucket {
-        name: str,
-        reg: str,
-        versioning: Option<str> = Option.None,          // "Enabled" | "Suspended"
-        lifecycle: Option<Vec<LifecycleRule>> = Option.None,
-        policy: Option<PolicyDocument> = Option.None,   // typed policy document
-        encryption: Option<str> = Option.None,          // "AES256" | "aws:kms"
-        kms_key_id: Option<str> = Option.None,          // required for "aws:kms"
-        tags: Option<Vec<Tag>> = Option.None,
-        public_access_block: Option<PublicAccessBlock> = Option.None,
-    },
-    // ...future kinds append here
-}
+```json
+{"File":{"name":"hello.txt","content":"hello from Fusion"}}
 ```
 
-**Every field is optional except `name` and `reg`.** `Option.None` serializes to JSON
-`null`. Only the fields you set are sent to the cloud.
-
-**Policies are typed, not raw JSON.** `policy` (and a role's `assume_role_policy`) are
-`PolicyDocument { version, statements: [PolicyStatement { effect, actions, resources,
-aws_principal?, service_principal? }] }` — the provider serialises and structurally
-validates them. A `role/<name>` value in `aws_principal` (and `{account}` anywhere) is
-resolved to a real ARN by the provider at apply time. Beyond `Bucket`, the AWS schema
-adds `IamRole { name, assume_role_policy, policy, path }`.
-
-A provider model should supply a stable logical ID (e.g. `bucket:my-bucket`)
-and plugin name (e.g. `aws/s3`). Pass these, a typed payload and `fusion.Options`
-to `fusion.resource`. Existing AWS `model.stamp` helpers produce compatible JSON
-but are not the shared SDK types.
-
-The engine **diffs on `id` alone** and **routes on `provider` alone** — it never knows
-what a "bucket" is.
-
----
+[AWS v0.12.0](https://github.com/jrosco/fusion-provider-aws/blob/v0.12.0/aws/resources.blood)
+uses the same mechanism for `Bucket` and `IamRole`. Its package is `aws`, not
+`model`. Use `aws.resource` to compute the logical ID and provider consistently.
+AWS role placeholders use `role:<name>`, not a slash. AWS object expiration
+belongs to the payload, not Fusion's resource deletion guards.
 
 ## 3. The wire format
 
@@ -73,28 +45,33 @@ record after decoding it. Unknown stack, resource, lifecycle and `StackOutput`
 fields fail validation. Do not emit `protocol`, `outputs` or `sources`, even with
 empty values. Provider-specific keys inside the opaque payload are unaffected.
 
-```json
-{ "id": "bucket:my-bucket", "provider": "aws/s3", "config": "{ … }" }
-```
-
-- `id`, `provider`: non-empty strings. IDs must be unique within a stack.
-- `depends_on`: optional list of resource IDs, default `[]`. Emit explicit edges;
-  config strings have no dependency semantics in the engine.
-- `config`: a **JSON string** whose value is `std.json.encode(Resource)` — i.e. a
-  JSON-encoded resource body. It is *double-encoded* on purpose so the engine can carry
-  it as an opaque string.
+A complete config stdout example (the optional defaults are shown):
 
 ```json
-"config": "{\"Bucket\":{\"name\":\"my-bucket\",\"reg\":\"ap-southeast-2\",\"versioning\":\"Enabled\",\"tags\":[{\"key\":\"env\",\"value\":\"prod\"}],\"lifecycle\":null}}"
+[
+  {
+    "name": "dev",
+    "resources": [
+      {
+        "id": "file:hello.txt",
+        "provider": "example/file",
+        "config": "{\"File\":{\"name\":\"hello.txt\",\"content\":\"hello from Fusion\"}}",
+        "depends_on": [],
+        "lifecycle": {
+          "prevent_destroy": false,
+          "retain_on_delete": false
+        }
+      }
+    ]
+  }
+]
 ```
 
-> **The diff contract.** Because `config` is a JSON object whose *keys are the
-> parameter names*, the engine diffs old-vs-new `config` **generically** and prints
-> `field: old -> new` for every field that changed. This is why plugins get detailed
-> diffs for free: nothing plugin-side to implement. Keep parameter names meaningful —
-> they are the strings users see in `plan`/`apply`/`destroy`.
-
----
+`id` and `provider` are nonempty. `depends_on` lists IDs in the same stack.
+Encode the provider object **once** into the `config` string, then serialize the
+whole stack array. Fusion passes the inner JSON text as one argument after
+resolving explicit references. The engine can compare fields for display;
+the provider decides what the properties mean and how to reconcile them.
 
 ### Engine metadata, lifecycle and cross-stack references
 
@@ -129,29 +106,34 @@ transitive pins fail closed. Reconcile upstream stacks first. `sources`,
 
 ### JSON Schema
 
-Non-Blood config authors can validate their output against `core/schema.json`
-before handing it to the engine:
+[core/schema.json](core/schema.json) is a Draft 2020-12 schema for the outer
+manifest, not the provider payload. Run in a Fusion checkout with a trusted
+`config.py` and `check-jsonschema` installed (`python3 -m pip install check-jsonschema`
+in a virtual environment). Use a private directory for any saved manifest.
 
 ```bash
-python3 config.py | check-jsonschema --schemafile core/schema.json
+umask 077
+python3 config.py > manifest.json && check-jsonschema --schemafile core/schema.json manifest.json
+fusion config validate ./config.py
 ```
 
-The schema describes the full `Vec<Stack>` wire format: every required field,
-every default, and the double-encoded `config` string. Blood configs using
-`fusion.run()` satisfy this automatically.
+Defaults are annotations, not value insertion. Validators may ignore
+`contentSchema`. The CLI executes the config, checks resource JSON, stack and
+resource uniqueness, lifecycle rules, per-stack dependency graphs and reference
+syntax without loading providers or state. Planning checks live producer pins;
+the provider validates its own payload. Neither check proves a deployment safe.
 
 ## 4. Config contract
 
-A config emits an array of `fusion.Stack` records. The shared SDK builds and
-serializes the manifest. In this example `model.Resource` is the AWS payload,
-not the engine declaration. Depend on the AWS model and the `fusion` SDK.
+An executable in any language may emit §3. See [configuration examples](docs/configs.md).
+This Blood example requires `fusion` Core and the `aws` package at `v0.12.0`:
 
 ```blood
 namespace config
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let bucket = model.Resource.Bucket { name: "my-bucket", reg: "ap-southeast-2" }
-    let item = fusion.resource("bucket:my-bucket", "aws/s3", bucket, fusion.Options {
+    let bucket = aws.Resource.Bucket { name: "my-bucket", reg: "ap-southeast-2" }
+    let item = aws.resource(bucket, fusion.Options {
         lifecycle: fusion.Lifecycle { prevent_destroy: true },
     })
     fusion.run([fusion.stack("dev", [item])])
@@ -165,58 +147,19 @@ A literal serializes as an ordinary string; a reference uses the single-key
 object described in §3. Plain `str` fields do not accept an `Input`. See the
 [compiled test consumer](tests/sdk/main.blood) for nested fields and dependencies.
 
-Build it and hand it to the engine:
+Build with `blood build config.main -o ./fusion-config`, then run
+`fusion config validate ./fusion-config`. `fusion plan dev ./fusion-config`
+requires an installed provider and can contact AWS. The program exits zero on
+success and emits only JSON. `fusion.run()` handles this for Blood.
 
-```bash
-blood build config.main -o ./fusion-config
-fusion plan ./fusion-config
-```
+### Provider-owned schemas
 
-**Rules:**
-
-1. The compiled binary prints a JSON array of named stacks and exits `0`. Nothing else on
-   stdout (logs go to stderr).
-2. Config is the **source of truth**. The engine never mutates it; it only reverses the
-   cloud to match it. State is a *record of what it did*, not a second source of truth.
-3. Use fusion.run([fusion.stack("dev", resources)]) for main — it handles encode/write/exit-code.
-
-### Plugin-ships-its-own-schema (recommended for plugin authors)
-
-A plugin should ship a typed Blood schema alongside its binary so config authors
-get compile-time safety without redefining types. The plugin directory includes
-a model/ package; configs import it via a Git-tagged dependency:
-
-```
-my-plugin/
-├── provider           # protocol v2 binary
-└── model/             # typed schema (Blood package)
-    ├── package.blood
-    └── model.blood    # enum Resource { ... }, fn id(), fn provider()
-```
-
-Config authors write:
-
-```blood
-// package.blood
-Dep { name: "my", source: .Git {
-    url: "https://github.com/me/my-provider.git",
-    tag: "v0.1.0", path: "my-plugin/model"
-}, caps: [] }
-
-// config.blood
-let b = my.Resource.Bucket { name: "assets", reg: "ap-southeast-2" }
-fusion.resource(my.id(b), "my/s3", b, fusion.Options {})
-```
-
-The schema lives with the plugin that owns it. The engine never sees the
-schema — it routes on provider alone and treats config as an opaque string.
-Non-Blood configs can reference the same model file as documentation and
-produce equivalent JSON without the Blood dependency.
-
-See [fusion-provider-examples](https://github.com/jrosco/fusion-provider-examples)
-for a complete Python plugin with a Blood schema package.
-
----
+Publishing a machine-readable payload schema is **strongly recommended, not
+required**. Ship it with a versioned release, separate from the manifest schema.
+Document identity, provider ID, supported fields, defaults and public outputs.
+Offer typed constructors where useful. Blood model packages are optional;
+Python, TypeScript, Go and other languages can produce exactly the same JSON.
+Providers must still validate every request. See [schema discovery](#optional-schema-discovery).
 
 ## 5. Plugin contract
 
@@ -238,6 +181,27 @@ The first four capabilities are mandatory; `import` is optional. A failed
 handshake does not replace the previous registration. Reinstall legacy or
 unversioned entries with a v2 binary. There is no fallback to v1.
 
+### Optional schema discovery
+
+Only advertise `schema` if you implement `v2 schema` with **no** payload.
+`fusion plugin schema NAME` negotiates with the installed executable first.
+Without that capability the command fails without sending a schema call.
+Normal install, plan and apply do not request schemas. Return a JSON Schema
+object, **not** an encoded string, for the decoded provider payload. Use Draft
+2020-12. Multiple resource kinds can use `oneOf`. Example envelope:
+
+```json
+{"protocol":2,"ok":true,"schema":{"type":"object","required":["File"]}}
+```
+
+The CLI prints only the object. It validates the envelope, not the metaschema;
+it never follows `$ref` URLs or enforces the document during deployment.
+Prefer self-contained schemas. Use the usual structured failure on refusal.
+Blood providers can check `is_schema_request` before `parse_request` and emit
+`SchemaResponse` (raw JSON field); the existing `Request` enum is unchanged.
+These helpers require the updated SDK. `fusion plugin test PATH` checks only
+the handshake and required capabilities. It does not register or run data calls.
+
 ### Blood provider SDK
 
 The `fusion_protocol` package has no cloud, CLI or host dependencies. For
@@ -245,12 +209,11 @@ workspace consumers, use a path dependency on `protocol/` with `caps: []`.
 For Git consumers pin the same revision as `core/` if both are imported:
 
 ```blood
-Dep { name: "fusion", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "8974cb648bcace10736fcb3cf546431588731213", path: "core" }, caps: [.Stdio] }
-Dep { name: "fusion_protocol", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "8974cb648bcace10736fcb3cf546431588731213", path: "protocol" }, caps: [] }
+Dep { name: "fusion", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "17c97286f6b980d50740a0122d410f15d69d3c3a", path: "core" }, caps: [.Stdio] }
+Dep { name: "fusion_protocol", source: .Git { url: "https://github.com/jrosco/fusion.git", rev: "17c97286f6b980d50740a0122d410f15d69d3c3a", path: "protocol" }, caps: [] }
 ```
 
-These are the tested Phase 6C review pins. Prefer a merged revision or release
-tag when adopting the packages after review.
+These merged pins cover the base v2 contract, not the optional schema helpers.
 
 - `parse_request(std.os.args())` returns an optional `Request` without running
   any operation. Invalid prefixes, arity, non-object payloads and missing import
@@ -281,6 +244,7 @@ response includes `"protocol":2,"ok":true` in addition to these fields:
 | `v2 plan desired [observed]` | `action` | Read-only. Return `create` if absent; otherwise `noop`, `update` or `replace`. |
 | `v2 apply desired [observed]` | `outputs` | Reconcile. Create has no previous config. Optional `output` is human-readable text. |
 | `v2 destroy lookup` | No additional fields | Idempotent deletion. Optional `output` is human-readable text. |
+| `v2 schema` | `schema` object | Optional, read-only; only when advertised. |
 | `v2 import {"id":"remote-id"}` | `exists`; if true, `id`, `config`, `outputs` | Read-only. Return the logical ID and actual config. Optional `depends_on` lists managed IDs. |
 
 `config` in a response is a JSON **string encoding an object**. `outputs` is an
@@ -292,7 +256,7 @@ array of unique, nonempty names and string values (`[]` if none). Example read:
 
 Return stable output ordering. Never return secrets in outputs, observed
 configuration, diagnostics or human summaries. `fusion outputs STACK` prints
-stored values; automatic substitution into other resources is not supported.
+stored values; explicit cross-stack `StackOutput` references are supported (§3). A same-stack dependency orders work but does not substitute outputs.
 
 The provider owns semantic comparison, normalization and immutable-property
 rules. A `noop` can still update recorded outputs. The provider must reject an
@@ -325,6 +289,9 @@ See [the offline provider fixture](tests/provider_v2.py) and its
 ## 6. Engine commands
 
 ```
+fusion config validate <config-bin>
+fusion plugin test <path>
+fusion plugin schema <name>
 fusion plan [stack] [config-bin] [--json] [--out FILE]
 fusion plan show FILE [--json]
 fusion apply [stack] [config-bin] [--plan FILE] [--parallelism N]
@@ -404,17 +371,12 @@ name → binary path:
 
 ---
 
-## 9. The strict standard (bullet summary for an AI agent)
+## 9. Implementation checklist
 
-1. **Declare** resources as typed values (`model.Resource.<Kind> { … }`); `@derive(std.Json)`.
-2. **Emit** named stacks containing `{id, provider, config, depends_on}` where `config` is `std.json.encode(Resource)`.
-3. **Implement** one plugin binary per resource kind (`provider` = `<vendor>/<resource>`, e.g.
-   `aws/s3`). The metadata handshake receives no prefix
-   (`metadata '{"protocols":[2]}'`); data ops use `v2`
-   (`v2 apply`, `v2 read`, `v2 plan`, `v2 destroy`). Full contract in §5.
-4. **Plan from observations** — the provider compares desired and live properties.
-5. **State is a record, not a source of truth.** Config leads; engine follows.
-6. **Idempotent writes, side-effect-free reads.** Credentials out of the wire.
-
-If you can follow those six rules, you can build a config or a plugin that works with the
-engine exactly the same as the built-in AWS/S3 one.
+1. Emit a JSON array. Keep lifecycle and dependencies outside the encoded payload.
+2. Match provider ID to registration and keep logical IDs stable.
+3. Reply to `metadata` without a prefix. Use `v2 read`, `v2 plan`, `v2 apply`,
+   `v2 destroy`, and optionally `v2 import` and `v2 schema`. See [Calls](#calls).
+4. Plan from live observations, not last-applied state. Keep reads side-effect free.
+5. Make writes idempotent. Distinguish definite refusals from uncertain writes.
+6. Test the [local lifecycle](docs/getting-started.md), not just negotiation.
