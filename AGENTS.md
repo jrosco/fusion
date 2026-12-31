@@ -1,7 +1,8 @@
 # Working on Fusion
 
 Fusion is a provider-neutral infrastructure engine written in Blood. Start in the
-repository root. Read [README.md](README.md) for usage, [PROTOCOL.md](PROTOCOL.md)
+repository root. Read [README.md](README.md) for usage — especially the
+[design principles](README.md#design-principles) — [PROTOCOL.md](PROTOCOL.md)
 for the wire contract and [STATE.md](STATE.md) before changing state or locking.
 
 ## Working agreements

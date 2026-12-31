@@ -14,6 +14,34 @@ using Git state or recovering an interrupted deployment.
 > the one spec that defines the resource model, the wire format, the plugin protocol, and the
 > state rules.
 
+## Design principles
+
+These principles drive every design decision. Read them before proposing changes.
+
+- **Agent-first.** AI agents consume Fusion (generate configs, run plans, read `--json` output)
+  and extend it (author providers against the JSON/stdio protocol, compose the SDKs with clean
+  capability boundaries). The protocol spec is the interface; an agent should build a provider
+  or drive a deployment loop without reading engine internals.
+- **Schema agnostic.** Provider-specific knowledge never enters the engine. Diffs on `id`
+  alone, routes on `provider` alone.
+- **Config is the source of truth.** State is a record of what happened. The engine never
+  mutates configuration.
+- **Fail closed.** Silent fallbacks, default-true booleans, and swallowed errors are
+  anti-patterns. Non-interactive runs say no. Unknown fields reject.
+- **Explicit over implicit.** Dependencies are declared. Lifecycle guards are opt-in.
+  Provider negotiation is explicit. Migration steps are explicit.
+- **Correctness before features.** Reliability work (checkpoints, locking, atomic writes)
+  ships before new capabilities.
+- **Offline verifiability.** If it can't be tested without cloud credentials, it's not done.
+- **Breaking changes over compatibility debt (pre-1.0).** Update everything together.
+  No deprecated helpers. But never discard state silently.
+- **Atomicity and idempotence.** Atomic file replacement, conditional Git refs, checkpoint
+  each operation. A partial deployment leaves a recoverable trail, not a silent hole.
+- **Transparent planning.** Plan shows exactly what will change. Fusion executes exactly the
+  operations shown in the approved plan.
+- **Minimal host surface.** SDK packages declare only the capabilities they need. Only the
+  engine binary touches files, processes, and the network.
+
 ## Install a provider
 
 ```console
@@ -155,8 +183,8 @@ fusion.resource("app", "mock", data, fusion.Options {
 Use `fusion.Options {}` for default behaviour. `retain_on_delete` is an
 alternative to protection, not an additional flag. See the [complete offline
 example](tests/sdk/main.blood) and [manifest contract](PROTOCOL.md#4-config-contract).
-The fixture uses a mock provider. AWS model helpers are still separate; their
-migration to the SDK is planned in Phase 6D.
+The fixture uses a mock provider. The AWS provider (v0.12.0+) uses the shared SDK;
+see [fusion-provider-aws](https://github.com/jrosco/fusion-provider-aws).
 
 ## Provider SDK
 
