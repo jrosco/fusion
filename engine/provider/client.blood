@@ -8,7 +8,39 @@ priv fn run_provider(path: str, resource: Resource, call: fusion_protocol.Reques
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
-    if call is .Metadata { return invoke(plugin, call)? }
+    if call is .Metadata {
+        // Cache successful metadata per (provider, binary) within this CLI invocation.
+        // Cache lives alongside the plugin manifest, keyed by provider+path.
+        let key = "$provider|${plugin.bin}"
+        let cache_dir = std.text.replace(path, "/manifest.json", "/.cache")
+        let cache_path = "$cache_dir/$key"
+        let exists = std.sys.Fs.exists(cache_path) ?? false
+        if exists {
+            let cached_text = std.sys.Fs.read_text(cache_path) ?? ""
+            if !cached_text.is_empty() {
+                let response: fusion_protocol.Response = std.json.decode(cached_text) catch {
+                    std.json.Bad => fail Error { kind: .Provider, message: "corrupt metadata cache" },
+                }
+                if response.ok && response.protocol == 2 && fusion_protocol.valid_response(response) {
+                    return response
+                }
+            }
+            // Stale or failed cache entry — remove and re-negotiate.
+            let _ = std.sys.Fs.remove(cache_path) ?? ()
+        }
+        let response = invoke(plugin, call)?
+        // Only cache successful v2 negotiations. Refusals and errors are not cached.
+        // Cache write failures are non-fatal — the next call simply re-negotiates.
+        if response.ok && response.error is .None && response.protocol == 2 {
+            try {
+                std.sys.Fs.make_dir_all(cache_dir)?
+                std.sys.Fs.write_atomic(cache_path, std.json.encode(response))?
+            } catch {
+                std.sys.IoError => (),
+            }
+        }
+        return response
+    }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
     invoke(plugin, call)?
