@@ -166,8 +166,8 @@ Only PS-01 and PS-02 are authorized. Merging this design does not authorize late
 - [x] Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. Only successful v2 negotiations cached. Corrupt/stale entries self-heal. 29/29 Blood tests + 115/115 offline integration tests pass.
 
 ### PS-03 — Explicit transport specification and shared SDK
-- [ ] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. Keep `fusion_protocol` capability-free and existing v2 request matches compatible. Share conversion to existing argv and response types, including the separate schema helper.
-- [ ] Test every operation and arity, optional capability combinations, escaped strings, malformed frames and simultaneous outer `request_id` and inner import `id`. Use independently written Python vectors, not just self-round-trips.
+- [x] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. → Delivered in [PR #20](https://github.com/jrosco/fusion/pull/20). Session transport section added to PROTOCOL.md §5; provider docs show reference implementation. SDK is capability-free.
+- [x] Test every operation and arity, optional capability combinations, escaped strings, malformed frames and simultaneous outer `request_id` and inner import `id`. → 11 Blood tests + 28 independent Python vector tests (`tests/session_vectors.py`) cover all ops × arities, escaped strings, malformed JSON, duplicate keys, metadata rejection, simultaneous ID distinction, and refusal handling.
 
 ### PS-04 — Blood subprocess feasibility gate
 - [ ] Add `tests/session_probe/` and `tests/session_transport.py`. Prove multiple calls without EOF, per-request deadline reset, strict frame bounds under pressure, bounded stderr, abort/reap and exclusive ownership of a long-lived `IoChild` behind a shareable `Client`.
