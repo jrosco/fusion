@@ -258,6 +258,63 @@ Return stable output ordering. Never return secrets in outputs, observed
 configuration, diagnostics or human summaries. `fusion outputs STACK` prints
 stored values; explicit cross-stack `StackOutput` references are supported (§3). A same-stack dependency orders work but does not substitute outputs.
 
+### Session transport v1 (experimental)
+
+Providers that advertise `session-v1` in their capabilities may also accept
+operations over a persistent stdio session instead of one-shot argv invocations.
+The protocol is specified in `protocol/session.blood`; no engine integration
+is shipped yet.
+
+**Start:** `./provider v2 serve` (no arguments, no startup banner, no ready frame).
+
+**Framing:** one UTF-8 JSON object per line on stdin and stdout, LF-terminated.
+Flush every response. No blank lines, BOM, duplicate keys, or extra frames.
+The engine writes one complete request and waits for exactly one correlated
+response before sending the next.
+
+**Request envelope:**
+
+```json
+{"request_id":"1","op":"read","args":["{\"Item\":{\"name\":\"demo\"}}"]}
+```
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `request_id` | string | yes | Fresh opaque ID per attempt, unique per command. Echoed verbatim. |
+| `op` | string | yes | Same as argv: `read`, `plan`, `apply`, `destroy`, `import`, `schema`. |
+| `args` | string[] | yes | Same opaque strings as argv arguments, in the same order. |
+
+**Response envelope:**
+
+```json
+{"request_id":"1","response":{"protocol":2,"ok":true,"exists":true,"config":"...","outputs":[]}}
+```
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `request_id` | string | yes | The engine's ID echoed back. |
+| `response` | object | yes | The **existing v2 Response object** (same contract as §5 calls). |
+
+**Validation order:** parse the frame → validate `request_id`, `op`, and arity →
+dispatch → return the v2 response. A malformed, oversized, or duplicate-key
+frame must terminate non-zero without inventing a reply ID. A valid `request_id`
+with unknown `op` or wrong arity gets exactly one `InvalidRequest` refusal:
+
+```json
+{"request_id":"3","response":{"protocol":2,"ok":false,"error":{"code":"InvalidRequest","message":"wrong argument count","retryable":false}}}
+```
+
+Keep serving after an `InvalidRequest`. `schema` takes zero args. Read-only ops
+(`read`, `plan`, `import`, `schema`) use the existing retry budget.
+Mutations (`apply`, `destroy`) are never auto-retried. See `fusion_protocol`
+in `protocol/session.blood` for `parse_session_frame`, `session_frame`,
+`session_reply`, `session_refusal`, and `validate_session_op`. The SDK has no
+cloud, CLI, or host dependencies.
+
+**Metadata stays one-shot.** `v2 serve` never accepts a `metadata` operation.
+Negotiate capabilities once via argv; the `session-v1` capability promises all
+four mandatory ops plus any advertised optional ops through both transports.
+
 The provider owns semantic comparison, normalization and immutable-property
 rules. A `noop` can still update recorded outputs. The provider must reject an
 occupied replacement destination and unsafe operations. Replacement is two

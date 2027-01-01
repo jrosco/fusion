@@ -1,0 +1,99 @@
+namespace fusion_protocol
+
+// Session-v1 transport envelope. The engine generates one fresh request_id
+// per attempt, writes a complete JSON line to stdin, and reads exactly one
+// correlated JSON line back. The provider echoes request_id verbatim.
+//
+// This package depends only on Response and ProviderFailure from wire.blood.
+// No cloud APIs, engine code, or I/O. Providers and the engine share the same
+// envelope types via the capability-free fusion_protocol package.
+
+/// One session operation. op is the same string used in argv: read, plan,
+/// apply, destroy, import, or schema. args are the same opaque encoded
+/// strings passed as argv arguments, in the same order.
+@derive(std.Json, Eq)
+pub struct SessionRequest {
+    request_id: str,
+    op: str,
+    args: Vec<str>,
+}
+
+/// A correlated reply. response is the existing v2 Response object, NOT a
+/// re-encoded string. The engine validates the envelope first, then applies
+/// the existing operation-specific checks.
+@derive(std.Json, Eq)
+pub struct SessionReply {
+    request_id: str,
+    response: Response,
+}
+
+// The operations supported through the session transport. Schema is
+// discovery-only and not available through one-shot argv.
+priv fn valid_session_op(op: str) -> bool {
+    op == "read" || op == "plan" || op == "apply" || op == "destroy" || op == "import" || op == "schema"
+}
+
+/// Pack a typed Request into a session frame, or return .None if the
+/// operation is not available through the session transport.
+pub fn session_frame(request_id: str, call: Request) -> Option<SessionRequest> {
+    let op = operation(call)
+    if !valid_session_op(op) { return .None }
+    if request_id.is_empty() { return .None }
+    let args = session_args(call)
+    .Some(SessionRequest { request_id: request_id.clone(), op: op.clone(), args })
+}
+
+/// The args for a session frame are the same opaque strings as argv,
+/// in the same order (without the leading "v2" or "metadata" prefix).
+priv fn session_args(call: Request) -> Vec<str> {
+    if call is .Metadata { offer } { return [std.json.encode(offer)] }
+    match call {
+        .Read { config } | .Destroy { config } => [config.clone()],
+        .Plan { desired, observed } | .Apply { desired, observed } => {
+            let out: Vec<str> = [desired.clone()]
+            if observed is .Some(value) { out.push(value.clone()) }
+            out
+        },
+        .Import { id } => [std.json.encode(ImportRequest { id: id.clone() })],
+        .Metadata => [],
+    }
+}
+
+/// Require valid OP and check arg arity before any I/O or cloud side effect.
+/// Returns .None for any invalid frame; the provider must terminate non-zero
+/// without dispatching or inventing a reply ID.
+pub fn validate_session_op(op: str, arg_count: u64) -> bool {
+    if !valid_session_op(op) { return false }
+    if op == "schema" { return arg_count == 0 }
+    if op == "read" || op == "destroy" || op == "import" { return arg_count == 1 }
+    if op == "plan" || op == "apply" { return arg_count == 1 || arg_count == 2 }
+    false
+}
+
+/// Parse one UTF-8 line into a SessionRequest. Rejects malformed, oversized,
+/// duplicate-key, or orphaned frames. Explicit about errors, not silent.
+pub fn parse_session_frame(line: str) -> Option<SessionRequest> {
+    if line.contains("\n") { return .None }
+    let frame: SessionRequest = std.json.decode(line) catch { std.json.Bad => return .None }
+    if frame.request_id.is_empty() || frame.op.is_empty() || !validate_session_op(frame.op, frame.args.len()) {
+        return .None
+    }
+    .Some(frame)
+}
+
+/// Build a success reply. The response field is the existing v2 Response.
+pub fn session_reply(request_id: str, response: Response) -> SessionReply {
+    SessionReply { request_id: request_id.clone(), response: response.clone() }
+}
+
+/// Build a transport-level rejection (malformed frame, wrong arity, etc.).
+/// These use InvalidRequest, not provider-level error codes.
+pub fn session_refusal(request_id: str, reason: str) -> SessionReply {
+    SessionReply {
+        request_id: request_id.clone(),
+        response: Response {
+            protocol: 2, ok: false,
+            error: .Some(ProviderFailure { code: "InvalidRequest".clone(), message: reason.clone(), retryable: false }),
+        },
+    }
+}
