@@ -1,0 +1,65 @@
+namespace fusion_engine
+
+// Session transport layer for PS-06. Provides `Client` via persistent
+// subprocess (spawn_io). One child per request; multi-call reuse is PS-08.
+
+priv layer Client.Session(path: str): Client needs { std.sys.Process, std.sys.Fs } {
+    fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
+        session_dispatch(path, resource, call)?
+    }
+}
+
+priv fn session_dispatch(manifest_path: str, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Process, std.sys.Fs } fails { Error } {
+    let provider = resource.provider.clone()
+    let plugin = lookup_plugin(manifest_path, provider)?
+    if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: v2 required" } }
+
+    let settings = read_engine_config()?
+    let cmd = std.sys.command(plugin.bin.clone())
+    std.sys.arg(mut cmd, "v2")
+    std.sys.arg(mut cmd, "serve")
+    cmd.timeout_ns = settings.provider_timeout_ms * 1000000u64
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch { std.sys.IoError => fail Error { kind: .Provider, message: "cannot start session for $provider" } }
+
+    // Encode and send the request.
+    let op = fusion_protocol.operation(call)
+    let .Some(frame) = fusion_protocol.session_frame("s1", call) else {
+        child.abort()
+        fail Error { kind: .Provider, message: "$op not available through session" }
+    }
+    let json_line = std.json.encode(frame)
+    child.write_all(json_line) catch { std.sys.IoError => { child.abort(); fail Error { kind: .Provider, message: "session write failed" } } }
+    child.write_all("\n") catch { std.sys.IoError => { child.abort(); fail Error { kind: .Provider, message: "session write newline" } } }
+    child.close_stdin()
+
+    // Read stdout to EOF (child exits after close_stdin).
+    let buffer = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_some(mut buffer) catch {
+            std.sys.IoError => { child.abort(); fail Error { kind: .Provider, message: "session read failed" } }
+        }
+        if n == 0 { break }
+    }
+    let _ = child.wait() catch {
+        std.sys.IoError => return fusion_protocol.Response { protocol: 2, ok: false, why: "session wait failed".clone() }
+    }
+
+    // Convert to string and extract the first line.
+    let text = buffer.to_str() catch { std.Malformed => fail Error { kind: .Provider, message: "non-UTF-8 session output" } }
+    if text.is_empty() { fail Error { kind: .Provider, message: "session produced no output" } }
+    let pos = text.find("\n") catch { std.NotFound => text.len() }
+    let line = text[0..pos]
+
+    let reply: fusion_protocol.SessionReply = std.json.decode(line) catch {
+        std.json.Bad => fail Error { kind: .Provider, message: "bad session reply JSON" },
+    }
+    if reply.request_id != "s1" { fail Error { kind: .Provider, message: "session id mismatch: s1 vs ${reply.request_id}" } }
+    if !reply.response.ok {
+        let msg = reply.response.why.clone()
+        if reply.response.error is .Some(e) { msg.push(" [${e.code}] ${e.message}") }
+        fail Error { kind: .Provider, message: msg }
+    }
+    reply.response
+}
