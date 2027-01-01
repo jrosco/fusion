@@ -1,12 +1,38 @@
 namespace fusion_engine
 
-priv layer Client.Subprocess(path: str): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+// Client dispatch: Subprocess is the default transport. When
+// FUSION_SESSION=1, providers advertising session-v1 use
+// Session transport, falling back to Subprocess on any failure.
+// Session transport is experimental (PS-06); off by default.
+
+priv layer Client.Auto(path: str, session: bool): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
-        run_provider(path, resource, call)?
+        auto_dispatch(path, session, resource, call)?
     }
+}
+
+priv fn auto_dispatch(manifest_path: str, use_session: bool, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+    if !use_session { return run_provider(manifest_path, resource, call)? }
+
+    let provider = resource.provider.clone()
+    let plugin = lookup_plugin(manifest_path, provider)?
+
+    if plugin.protocol == 2 {
+        let info = invoke(plugin, metadata_request())?
+        if fusion_protocol.supports(info, "session-v1") {
+            let result = try { session_dispatch(manifest_path, resource, call)? }
+            match result {
+                .Ok(response) => return response,
+                .Err(_) => (), // Fall through to Subprocess
+            }
+        }
+    }
+
+    run_provider(manifest_path, resource, call)?
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let path = manifest_path()
-    provide { std.sys.Host, std.tasks.PoolTasks, Client.Subprocess(path) } { dispatch() }
+    let session_enabled = (std.sys.Env.var("FUSION_SESSION") ?? "0") == "1"
+    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session_enabled) } { dispatch() }
 }
