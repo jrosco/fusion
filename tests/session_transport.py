@@ -392,6 +392,26 @@ def test_empty_args_apply():
         proc.wait(timeout=5)
 
 
+# ── PS-08: Multi-request pooling feasibility ──
+
+def test_pool_five_ops_one_process():
+    """Plan → Apply → Read → Destroy → Read through one child (no restart)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        proc = start_provider(root)
+        cfg = json.dumps({"Item": {"name": "pooled"}})
+
+        assert send(proc, "1", "plan", cfg)["response"]["action"] == "create"
+        assert send(proc, "2", "apply", cfg)["response"]["ok"]
+        assert send(proc, "3", "read", cfg)["response"]["exists"]
+        assert send(proc, "4", "destroy", cfg)["response"]["ok"]
+        assert not send(proc, "5", "read", cfg)["response"]["exists"]
+
+        proc.stdin.close()
+        proc.wait(timeout=5)
+
+
 # ── Runner ──
 
 def run_all():
