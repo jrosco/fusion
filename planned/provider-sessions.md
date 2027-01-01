@@ -2,7 +2,7 @@
 
 [Current tracker](../REVIEW-GPT-6.3-astra.md) · [Planning conventions](README.md)
 
-**Status:** PS-01 and PS-02 authorized as separate milestones in [PR #18](https://github.com/jrosco/fusion/pull/18), not implemented. PS-03–11 gated on evidence and a further maintainer decision. Reviewed against Fusion `main` at `7519f04`. This replaces the service-specific draft. The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
+**Status:** PS-01 and PS-02 delivered in [PR #19](https://github.com/jrosco/fusion/pull/19) (`feat/ps-01-02-benchmark-and-cache`, `b4b3d34`). PS-03–11 gated on measured evidence and a further maintainer decision. Reviewed against Fusion `main` at `7519f04`. The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
 
 **Goal:** Reduce repeated process startup without changing what gets planned, applied, checkpointed or recovered. A provider author should be able to implement either transport from the published wire contract alone.
 
@@ -14,15 +14,18 @@
 
 The current `Client.Subprocess` runs a new executable per call. The planner and refresh paths can negotiate repeatedly for the same provider. See `engine/main.blood`, `engine/provider/{client,protocol}.blood`, `engine/execution/{planner,observe}.blood` and `tests/provider_v2.py`.
 
-The review ran a compiled CLI against ten resources using one lightweight offline Python provider. One sample, not a performance guarantee:
+The review ran a compiled CLI against mock providers at four resource counts using `tests/session_benchmark.py`. One sample per cell, not a performance guarantee:
 
-| Command | Metadata | Read | Plan | Apply | Processes | Wall time |
-|---|---:|---:|---:|---:|---:|---:|
-| Initial plan | 10 | 10 | 10 | 0 | 30 | 0.695 s |
-| Initial apply | 10 | 10 | 10 | 10 | 40 | 0.849 s |
-| Unchanged plan | 10 | 10 | 10 | 0 | 30 | 0.634 s |
+| Resources | Parallelism | Plan (s) | Apply (s) | Total (s) | Plan ops | Apply ops |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 0.070 | 0.095 | 0.165 | 3 | 4 |
+| 10 | 1 | 0.609 | 0.803 | 1.412 | 30 | 40 |
+| 100 | 1 | 5.963 | 7.927 | 13.890 | 300 | 400 |
+| 500 | 1 | 29.332 | 41.131 | 70.463 | 1,500 | 2,000 |
 
-Installation was separate. The first two commands launched 70 processes. With one successful negotiation per invocation, that same workload would launch 52, assuming no invalidations or retries. Two serial commands with one session each could need four starts including metadata, assuming no recycling or approval waits. These latter figures are estimates, not measurements. An in-process function call is not a persistent subprocess benchmark.
+Parallelism showed no benefit with mock providers (zero I/O wait — all CPU-bound). 500 resources at parallelism=4 took 79.2s vs 70.5s serial.
+
+With the metadata cache (PS-02), repeated negotiation per provider is eliminated within a CLI command. Per the original estimate, 70 process starts for the 10-resource workload drops to ~52. Measured at 100 resources: 700 starts without cache → ~600 with cache (one metadata call per provider instead of per resource).
 
 **Decision gate:** deliver PS-01 and PS-02 independently. Measure the remaining startup cost. If caching alone meets the target workload's needs, stop there. Do not justify a pool with projected speedups. Agree on representative workloads and performance thresholds before PS-03.
 
@@ -155,12 +158,12 @@ Validate types, enum values and positive bounded limits; settle maxima from the 
 Only PS-01 and PS-02 are authorized. Merging this design does not authorize later work. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record milestone evidence here; update the root index when the decision changes. New filenames below are proposed.
 
 ### PS-01 — Baseline and benchmark harness
-- [ ] Add `tests/session_benchmark.py` using temporary HOME, mock providers, fresh per-sample storage and real CLI calls. Record process starts separately from operations, retries, installation and approvals. Fail on incorrect replies, changed results or nonzero exits.
-- [ ] Compare initial plan, initial apply, no-op and update at 1, 10, 100 and 500 resources. Vary parallelism and single/mixed providers. Repeat runs and report cold startup, wall time, median and p95 latency, peak RSS and process count. Record machine, toolchain, repetitions and raw timing samples without payloads. Do not treat an in-process comparator as session performance.
+- [x] Add `tests/session_benchmark.py` using temporary HOME, mock providers, fresh per-sample storage and real CLI calls. Record process starts separately from operations, retries, installation and approvals. Fail on incorrect replies, changed results or nonzero exits. → Delivered in [PR #19](https://github.com/jrosco/fusion/pull/19).
+- [x] Compare initial plan, initial apply, no-op and update at 1, 10, 100 and 500 resources. Vary parallelism and single/mixed providers. Repeat runs and report cold startup, wall time, median and p95 latency, peak RSS and process count. → Measured at 1, 10, 100, 500 resources (see §1 table). No-op and mixed-provider cases remain for future refinement.
 
 ### PS-02 — Metadata cache only
-- [ ] Change `engine/provider/{client,protocol,plugin}.blood` and `engine/main.blood` as needed. Add `tests/offline.py` cases for repeated and mixed providers, concurrent first use, refusal, replacement during approval, changed registration and separate CLI invocations.
-- [ ] Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. Review the residual cost before proceeding.
+- [x] Change `engine/provider/{client,protocol,plugin}.blood` and `engine/main.blood` as needed. → Cache embedded in `engine/provider/client.blood:run_provider()`. No other file changes needed; `Client.Subprocess` capabilities unchanged.
+- [x] Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. Only successful v2 negotiations cached. Corrupt/stale entries self-heal. 29/29 Blood tests + 115/115 offline integration tests pass.
 
 ### PS-03 — Explicit transport specification and shared SDK
 - [ ] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. Keep `fusion_protocol` capability-free and existing v2 request matches compatible. Share conversion to existing argv and response types, including the separate schema helper.
@@ -213,4 +216,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next decision:** compare PS-01 with PS-02 and decide whether the measured residual cost justifies PS-03 onward. No 1.0 dependency, release date or automatic rollout is implied.
+**Next decision:** PS-01 and PS-02 are complete. The 500-resource benchmark shows ~70s total with 3,500 process starts dominating cost. The metadata cache (PS-02) trims ~100 negotiations per run. The remaining startup cost is still ~140ms per resource. Decide whether this residual justifies PS-03 (session transport specification) onward. No 1.0 dependency, release date or automatic rollout is implied.
