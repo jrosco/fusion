@@ -284,7 +284,7 @@ priv fn state_usage() -> str {
     u
 }
 
-priv fn fusion_version() -> str { "0.0.1-alpha" }
+priv fn fusion_version() -> str { "0.0.2-alpha" }
 
 priv fn usage() -> str {
     let u = "fusion ${fusion_version()} — a shareable infra engine (providers are installed plugins)\n\n"

@@ -1,6 +1,6 @@
 Package {
     name: "example"
-    version: "0.0.1-alpha"
+    version: "0.0.2-alpha"
     entry: "example.main"
     deps: [Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }]
     caps: [.Stdio]
