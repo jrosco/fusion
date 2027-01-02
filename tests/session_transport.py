@@ -279,6 +279,29 @@ def test_abort_reap():
         assert proc.returncode in (-signal.SIGKILL, -9, 1, 255), proc.returncode
 
 
+def test_native_probe():
+    """A Blood client makes five calls to one child without closing stdin."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        probe = root / "probe"
+        sp.run(["blood", "build", "probe.main", "-o", str(probe)], check=True, capture_output=True,
+               cwd=Path(__file__).resolve().parents[1])
+        script = root / "provider"
+        script.write_text("#!/usr/bin/env python3\n" + PROVIDER_SRC.replace(
+            'if op == "read":', 'if op == "pid": reply(rid, output=str(os.getpid())); continue\n        if op == "read":', 1))
+        script.chmod(0o755)
+        cfg = json.dumps({"Item": {"name": "x"}})
+        calls = [("pid", []), ("apply", [cfg]), ("read", [cfg]), ("destroy", [cfg]), ("pid", [])]
+        frames = [json.dumps({"request_id": str(i), "op": op, "args": args}) for i, (op, args) in enumerate(calls)]
+        out = sp.run([str(probe), str(script), *frames], env=os.environ | {"CLOUD": tmp}, check=True,
+                     capture_output=True, text=True, timeout=30).stdout.splitlines()
+        replies = [json.loads(line) for line in out]
+        assert [r["request_id"] for r in replies] == list("01234"), replies
+        assert replies[2]["response"]["exists"], replies
+        assert replies[0]["response"]["output"] == replies[4]["response"]["output"], "child was replaced"
+
+
 # ── PS-07: Recovery qualification ──
 
 def _start_custom_provider(root: Path, extra_env: dict) -> sp.Popen:

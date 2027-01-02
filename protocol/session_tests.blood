@@ -93,3 +93,18 @@ test "validate_session_op rejects wrong schema arity" {
     assert !validate_session_op("schema", 1)
     assert validate_session_op("schema", 0)
 }
+
+test "session input separates refusals from malformed frames" {
+    for line in ["", "not json", "{}", "{\"request_id\":\"\",\"op\":\"read\",\"args\":[\"x\"]}",
+        "{\"request_id\":\"1\",\"op\":\"read\",\"args\":[\"x\"],\"extra\":1}",
+        "{\"request_id\":\"1\",\"request_id\":\"2\",\"op\":\"read\",\"args\":[\"x\"]}"] {
+        assert read_session_frame(line) is .Terminate
+    }
+    for line in ["{\"request_id\":\"7\",\"op\":\"metadata\",\"args\":[\"x\"]}",
+        "{\"request_id\":\"7\",\"op\":\"apply\",\"args\":[]}"] {
+        let .Refuse { reply } = read_session_frame(line) else { assert false; return }
+        assert reply.request_id == "7"
+        assert reply.response.error is .Some
+    }
+    assert read_session_frame("{\"request_id\":\"7\",\"op\":\"read\",\"args\":[\"x\"]}") is .Dispatch
+}

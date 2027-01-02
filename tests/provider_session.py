@@ -16,7 +16,8 @@ if 'FUSION_BIN' not in os.environ:
 
 # The provider has written the resource, but no valid acknowledgement arrives.
 LOST_REPLIES = ('crash', 'wrongid', 'truncated', 'nolf', 'malformed', 'badversion',
-                'inconsistent', 'extra', 'nonutf8', 'hang')
+                'inconsistent', 'extra', 'nonutf8', 'hang', 'dupkey', 'extrafield',
+                'drip', 'flood', 'overlimit')
 
 
 def resource(name, *deps, size=1):
@@ -175,6 +176,38 @@ class Session(unittest.TestCase):
     def test_off_by_default(self):
         self.apply(FUSION_SESSION='0')
         self.assertNotIn('serve', self.lines('starts'))
+
+    def test_frame_limit_is_inclusive(self):
+        self.apply(MODE='limit')
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+
+    def test_split_frames_and_noisy_stderr(self):
+        item = resource('a')
+        item['config'] = json.dumps({'Item': dict(name='a', data='\u00e9\u6f22\U0001f600')}, ensure_ascii=False)
+        self.desired(item)
+        self.apply()
+        self.cli('refresh', 'dev', MODE='split', FAULT_OP='read')
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_oversized_request_is_not_sent(self):
+        self.desired(resource('a', size=1048576))
+        text = self.apply(ok=False)
+        self.assertIn('request exceeds the 1 MiB', text)
+        self.assertEqual(self.ops(), [])
+        self.assertNotIn('lock retained', text)
+
+    def test_large_request(self):
+        # Beyond both the pipe capacity and the argv limit for one argument.
+        self.desired(resource('a', size=700000))
+        self.apply()
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+
+    def test_provider_that_never_reads(self):
+        self.settings(provider_timeout_ms=700)
+        self.desired(resource('a', size=200000))
+        for mode, reason in (('deaf', 'timeout after 700ms'), ('banner', 'session')):
+            with self.subTest(mode=mode):
+                self.assertIn(reason, self.cli('plan', 'dev', ok=False, MODE=mode))
 
     def starts(self, kind):
         return self.lines('starts').count(kind)

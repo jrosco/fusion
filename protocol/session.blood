@@ -12,6 +12,7 @@ namespace fusion_protocol
 /// apply, destroy, import, or schema. args are the same opaque encoded
 /// strings passed as argv arguments, in the same order.
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 pub struct SessionRequest {
     request_id: str,
     op: str,
@@ -22,6 +23,7 @@ pub struct SessionRequest {
 /// re-encoded string. The engine validates the envelope first, then applies
 /// the existing operation-specific checks.
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 pub struct SessionReply {
     request_id: str,
     response: Response,
@@ -79,6 +81,33 @@ pub fn parse_session_frame(line: str) -> Option<SessionRequest> {
         return .None
     }
     .Some(frame)
+}
+
+/// What a provider must do with one line from stdin, without its LF.
+@derive(Eq)
+pub enum SessionInput {
+    /// Dispatch the operation. Refuse import or schema if not advertised.
+    Dispatch { frame: SessionRequest },
+    /// Send this reply and keep serving.
+    Refuse { reply: SessionReply },
+    /// No trustworthy request ID: exit nonzero without replying.
+    Terminate,
+}
+
+/// Largest encoded frame in either direction, excluding its LF.
+pub const MAX_SESSION_FRAME: u64 = 1048576
+
+/// Classify one line. Unlike parse_session_frame, this separates a malformed
+/// frame from a well-formed request that must be refused.
+pub fn read_session_frame(line: str) -> SessionInput {
+    if line.len() > MAX_SESSION_FRAME || line.contains("\n") { return .Terminate }
+    let frame: SessionRequest = std.json.decode(line) catch { std.json.Bad => return .Terminate }
+    if frame.request_id.is_empty() { return .Terminate }
+    if !valid_session_op(frame.op) { return .Refuse { reply: session_refusal(frame.request_id, "unknown operation") } }
+    if !validate_session_op(frame.op, frame.args.len()) {
+        return .Refuse { reply: session_refusal(frame.request_id, "wrong argument count") }
+    }
+    .Dispatch { frame }
 }
 
 /// Build a success reply. The response field is the existing v2 Response.

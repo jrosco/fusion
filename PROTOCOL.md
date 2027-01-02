@@ -275,7 +275,13 @@ the stack lock for recovery, exactly as for a lost argv reply.
 **Framing:** one UTF-8 JSON object per line on stdin and stdout, LF-terminated.
 Flush every response. No blank lines, BOM, duplicate keys, or extra frames.
 The engine writes one complete request and waits for exactly one correlated
-response before sending the next.
+response before sending the next. A frame may be at most 1 MiB (1,048,576 bytes)
+excluding its LF, in either direction. Configuration is a string inside JSON, so
+quotes and backslashes are escaped again and count towards the limit. Fusion
+rejects an oversized request before sending it.
+
+`provider_timeout_ms` covers one request, from its first byte to the complete
+reply. Partial output does not extend it.
 
 **Request envelope:**
 
@@ -312,7 +318,7 @@ with unknown `op` or wrong arity gets exactly one `InvalidRequest` refusal:
 Keep serving after an `InvalidRequest`. `schema` takes zero args. Read-only ops
 (`read`, `plan`, `import`, `schema`) use the existing retry budget.
 Mutations (`apply`, `destroy`) are never auto-retried. See `fusion_protocol`
-in `protocol/session.blood` for `parse_session_frame`, `session_frame`,
+in `protocol/session.blood` for `read_session_frame`, `parse_session_frame`, `session_frame`,
 `session_reply`, `session_refusal`, and `validate_session_op`. The SDK has no
 cloud, CLI, or host dependencies.
 

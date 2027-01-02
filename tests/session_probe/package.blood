@@ -2,5 +2,5 @@ Package {
     name: "probe"
     version: "0.0.2-alpha"
     entry: "probe.main"
-    caps: [.Env, .Process, .Fs]
+    caps: [.Env, .Process, .Fs, .Stdio]
 }

@@ -77,6 +77,10 @@ def serve():
     if mode == 'partial':
         os.read(0, 10)
         os._exit(1)
+    if mode == 'banner':
+        send('ready\n')
+    if mode == 'deaf':
+        time.sleep(60)
     for line in sys.stdin:
         frame = json.loads(line)
         operation = frame['op']
@@ -110,6 +114,26 @@ def serve():
         elif faulty and mode == 'nonutf8':
             sys.stdout.buffer.write(b'\xff\xfe\n')
             sys.stdout.buffer.flush()
+        elif faulty and mode == 'dupkey':
+            send('{"request_id":"other",' + reply[1:] + '\n')
+        elif faulty and mode == 'extrafield':
+            send(json.dumps(dict(json.loads(reply), note='x')) + '\n')
+        elif faulty and mode == 'drip':
+            for char in reply:
+                send(char)
+                time.sleep(0.2)
+        elif faulty and mode == 'flood':
+            while True:
+                send('x' * 65536)
+        elif faulty and mode in ('limit', 'overlimit'):
+            send(reply.ljust(1048576 + (mode == 'overlimit')) + '\n')
+        elif faulty and mode == 'split':
+            sys.stderr.write('SECRET-MARKER' * 50000)
+            data = json.dumps(json.loads(reply), ensure_ascii=False).encode() + b'\n'
+            for start in range(0, len(data), 7):
+                sys.stdout.buffer.write(data[start:start + 7])
+                sys.stdout.buffer.flush()
+                time.sleep(0.001)
         elif faulty and mode == 'exitafter':
             send(reply + '\n')
             os._exit(7)

@@ -256,6 +256,8 @@ The Blood probe uses the wrong argument for the provider executable path and rea
 
 `Command.timeout_ns` is a whole-lifetime budget, not a per-request one: a healthy reused child was killed when it expired. Compute one monotonic deadline per request and pass the remaining time to each `read_stdout_within`, so partial output cannot extend it. Bound writes against the same deadline.
 
+**Delivered:** requests and replies share one monotonic deadline using non-blocking writes and bounded reads, so `timeout_ns` is not set at all. Frames are limited to 1 MiB, envelopes reject unknown and duplicate keys, and the native probe makes five calls on one PID as part of `tests/session_transport.py`.
+
 **Acceptance:** Native probe completes against reference provider without argument workaround or EOF deadlock. Malformed responses fail closed. No failed mutation is replayed.
 
 #### PR 4 — Implement serial session reuse (PS-08a, P1)
@@ -265,7 +267,7 @@ The Blood probe uses the wrong argument for the provider executable path and rea
 Owned-entry checkout from `Mutex<Vec<PoolEntry>>` is proven in Blood 0.0.25: check out under lock, perform I/O outside it, return under a second short lock. One PID served five sequential requests. `IoChild` is linear, so the pool is too: its owner must outlive `dispatch()` and drain it on every exit path.
 
 - Close idle children before any approval prompt and revalidate provider identity on resume (§3).
-- Set `timeout_ns` only as a long backstop and retire children well before it expires.
+- Leave `timeout_ns` unset: PR 3 bounds every read and write by the request deadline, and a lifetime limit would kill a healthy child.
 - Key entries by provider and executable identity. Enforce exclusive checkout, one request in flight per child and unique correlated IDs. Capacity limits and waits belong to PS-08b.
 - Discard failed children. Drain and reap all children on normal completion, failure and cancellation.
 - Add CLI tests for one-PID reuse, independent providers, failure eviction, approval pauses, process cleanup and fresh-versus-warm equivalence.
@@ -308,4 +310,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** PR 3, then serial reuse (PS-08a). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** serial reuse (PS-08a). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.

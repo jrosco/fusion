@@ -4,7 +4,7 @@ namespace fusion_engine
 // PS-08a. Selecting a session is final: no failure here may reach argv, because
 // the provider could already have executed the request.
 
-priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let operation = fusion_protocol.operation(call)
     let name = plugin.name.clone()
     let settings = read_engine_config()?
@@ -13,9 +13,13 @@ priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusi
         fail Error { kind: .Provider, message: "$name $operation is not available through a session" }
     }
     let line = std.json.encode(frame)
+    if line.len() > fusion_protocol.MAX_SESSION_FRAME {
+        fail Error { kind: .Provider, message: "$name $operation request exceeds the 1 MiB session frame limit" }
+    }
     line.push("\n")
+    // No timeout_ns: it limits the child's whole life, not one request. Every
+    // read and write below is bounded by the request deadline instead.
     let command = std.sys.command(plugin.bin)
-    std.sys.timeout(mut command, settings.provider_timeout_ms * 1000000)
     std.sys.arg(mut command, "v2")
     std.sys.arg(mut command, "serve")
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
@@ -24,7 +28,8 @@ priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusi
         std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot start $name session: $kind" },
     }
     // From the first write the provider may act, so every failure is uncertain.
-    let text = session_exchange(mut child, line) catch {
+    let deadline = std.sys.Clock.now() + settings.provider_timeout_ms * 1000000
+    let text = session_exchange(mut child, line, deadline) catch {
         std.sys.IoError { kind: .TimedOut, .. } => {
             child.abort()
             fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms")
@@ -36,6 +41,10 @@ priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusi
         std.Malformed => {
             child.abort()
             fail protocol_failure(call, move "$name $operation returned invalid UTF-8")
+        },
+        Error { message, .. } => {
+            child.abort()
+            fail protocol_failure(call, move "$name $operation $message")
         },
     }
     // A complete reply settles the request; how the child exits does not matter.
@@ -54,15 +63,46 @@ priv fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
     child.abort()
 }
 
-// Write one frame and read until its LF or EOF.
-priv fn session_exchange(mut child: std.sys.IoChild, line: str) -> str fails { std.sys.IoError, std.Malformed } {
-    child.write_all(line)?
-    let buffer = std.bytes.Bytes.new()
-    loop {
-        let count = child.read_stdout_some(mut buffer)?
-        if count == 0 || has_newline(buffer.view_of()) { break }
+priv fn remaining(deadline: u64) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail std.sys.io(.TimedOut, "session") }
+    deadline - now
+}
+
+// Write one frame, then read until its LF or EOF. Partial progress in either
+// direction never extends the deadline.
+priv fn session_exchange(mut child: std.sys.IoChild, line: str, deadline: u64) -> str needs { std.sys.Clock } fails { std.sys.IoError, std.Malformed, Error } {
+    let bytes = std.bytes.of_str(line)
+    let reply = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        let left = remaining(deadline)?
+        let count: u64 = child.write_some(bytes[sent..bytes.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            failure => fail failure,
+        }
+        sent += count
+        if count > 0 { continue }
+        // The pipe is full. Wait briefly, watching for output that cannot be a reply yet.
+        let pause: u64 = if left < 5000000 { left } else { 5000000 }
+        let early = try { child.read_stdout_within(mut reply, pause)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            failure => fail failure,
+        }
+        if early == 0 { fail Error { kind: .Provider, message: "session ended before reading the request" } }
+        fail Error { kind: .Provider, message: "session replied before reading the request" }
     }
-    buffer.to_str()?
+    let scanned: u64 = 0
+    loop {
+        let count = child.read_stdout_within(mut reply, remaining(deadline)?)?
+        if count == 0 { break }
+        let view = reply.view_of()
+        if has_newline(view[scanned..view.len()]) { break }
+        scanned = view.len()
+        if scanned > fusion_protocol.MAX_SESSION_FRAME { break }
+    }
+    if reply.len() > fusion_protocol.MAX_SESSION_FRAME + 1 { fail Error { kind: .Provider, message: "reply exceeds the 1 MiB session frame limit" } }
+    reply.to_str()?
 }
 
 priv fn has_newline(bytes: [u8]) -> bool {
@@ -76,9 +116,11 @@ priv fn session_response(text: str, request_id: str) -> fusion_protocol.Response
         std.NotFound => fail Error { kind: .Provider, message: "session ended without a complete reply" },
     }
     if end + 1 != text.len() { fail Error { kind: .Provider, message: "session sent unexpected extra output" } }
-    let reply: fusion_protocol.SessionReply = std.json.decode(text[0..end]) catch {
-        std.json.Bad => fail Error { kind: .Provider, message: "returned an invalid session reply" },
-    }
+    let invalid = Error { kind: .Provider, message: "returned an invalid session reply" }
+    let line = text[0..end]
+    let reply: fusion_protocol.SessionReply = std.json.decode(line) catch { std.json.Bad => fail invalid }
+    let value = std.json.Value.parse(line) catch { std.json.Bad => fail invalid }
+    distinct_keys(value) catch { Error => fail invalid }
     if reply.request_id != request_id { fail Error { kind: .Provider, message: "returned a mismatched request_id" } }
     reply.response.clone()
 }
