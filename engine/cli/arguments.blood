@@ -108,6 +108,7 @@ priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
     u.push("  fusion config validate <config-bin>    check manifests without state or providers\n")
+    u.push("  fusion cli-scaffold [-n N] [WORDS...]   derived stdlib parser scaffold (wiring demo)\n")
     u.push("  fusion plugin test <path>              check metadata without installing\n")
     u.push("  fusion plugin schema <name>            print an advertised payload schema\n")
     u.push("  fusion backend migrate <stack>|--all --from <source> --to <destination> [--inventory a,b] [--dry-run|--resume]\n")
@@ -144,6 +145,16 @@ priv fn usage() -> str {
 priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
         let raw = std.os.args()
+        if raw.len() > 0 && raw[0] == "cli-scaffold" {
+            let words = if raw.len() > 1 { raw.slice(1, raw.len()) } else { [] }
+            let parsed = parse_scaffold(words) catch { u => return cli.report(u) }
+            std.sys.Stdio.write_out("count=${parsed.count}\n")?
+            std.sys.Stdio.write_out("values=${parsed.values.len()}\n")?
+            for value in parsed.values {
+                std.sys.Stdio.write_out("- $value\n")?
+            }
+            return 0
+        }
         if raw.len() >= 2 && ((raw[0] == "config" && raw[1] == "validate") ||
             (raw[0] == "plugin" && (raw[1] == "test" || raw[1] == "schema"))) {
             if raw.len() != 3 || raw[2].starts_with("-") { fail Error { kind: .Validation, message: "expected exactly one path or plugin name" } }
