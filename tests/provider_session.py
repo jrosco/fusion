@@ -176,6 +176,59 @@ class Session(unittest.TestCase):
         self.apply(FUSION_SESSION='0')
         self.assertNotIn('serve', self.lines('starts'))
 
+    def starts(self, kind):
+        return self.lines('starts').count(kind)
+
+    def test_one_negotiation_per_command(self):
+        for session in '01':
+            for command in (('plan', 'dev'), ('apply', 'dev', '--auto-apply'), ('refresh', 'dev'),
+                            ('destroy', 'dev', '--auto-apply')):
+                with self.subTest(session=session, command=command[0]):
+                    before = self.starts('metadata')
+                    self.desired(resource('a'), resource('b'), resource('c', 'a'))
+                    self.cli(*command, FUSION_SESSION=session)
+                    self.assertEqual(self.starts('metadata') - before, 1)
+
+    def test_negotiation_leaves_no_files(self):
+        self.apply()
+        self.assertEqual([path.name for path in (self.root/'.fusion/plugins').iterdir()], ['manifest.json'])
+
+    def test_negotiates_each_provider(self):
+        self.script('second', (self.root/'provider').read_text())
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        before = self.starts('metadata')
+        self.desired(resource('a'), dict(resource('b'), provider='second'), resource('c'))
+        self.apply()
+        self.assertEqual(self.starts('metadata') - before, 2)
+
+    def test_retried_negotiation_is_cached_once(self):
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if sys.argv[1] == 'metadata':\n", """    if sys.argv[1] == 'metadata':
+        if (root/'starts').read_text().split().count('metadata') == 2:
+            print(json.dumps(refusal('Busy', 'try later', retryable=True)))
+            sys.exit(0)
+"""))
+        self.desired(resource('a'), resource('b'))
+        self.cli('plan', 'dev')  # installation made the first call
+        self.assertEqual(self.starts('metadata'), 3)
+
+    def test_replaced_binary_stops_before_mutation(self):
+        for session in '01':
+            with self.subTest(session=session):
+                self.reset()
+                source = (self.root/'provider').read_text()
+                self.script('replacement', source)
+                # The provider replaces its own binary after answering plan.
+                self.script('provider', source.replace("    if operation == 'plan':\n", """    if operation == 'plan':
+        if (root/'replacement').exists():
+            os.replace(root/'replacement', root/'provider')
+"""))
+                text = self.apply(ok=False, FUSION_SESSION=session)
+                self.assertIn('changed during this command', text)
+                self.assertNotIn('lock retained', text)
+                self.assertEqual(self.lines('effects'), [])
+                self.assert_unlocked()
+
     def lifecycle(self, session):
         """Run the same command sequence and return everything observable."""
         self.reset()
