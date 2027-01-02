@@ -9,7 +9,7 @@ behaviour, start with the [README](README.md), [protocol](PROTOCOL.md) or
 
 | Workstream | Status | Next decision |
 | --- | --- | --- |
-| [Provider sessions](planned/provider-sessions.md) | In remediation; PS-02 and PS-07 reopened | Remaining work is authorized: PR 1 (duplicate mutations) first, then the metadata cache, framing, serial reuse (PS-08a) and the parallel pool (PS-08b). Sessions stay off by default. |
+| [Provider sessions](planned/provider-sessions.md) | Complete; off by default | Decide whether to try `auto` with a real cloud provider, which must first advertise `session-v1`. |
 | [State backends](planned/state-backends.md) | SB-01–07 merged; SB-08–12 on hold | Resume only on explicit request. S3 is not available. |
 | [CI/CD approvals](planned/cicd-approvals.md) | Phase 5F proposed | Agree on trust boundaries, approvals and artifact handling before implementation. |
 
