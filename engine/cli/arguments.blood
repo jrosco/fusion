@@ -282,9 +282,12 @@ priv fn state_usage() -> str {
     u
 }
 
+priv fn fusion_version() -> str { "0.0.1-alpha" }
+
 priv fn usage() -> str {
-    let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
+    let u = "fusion ${fusion_version()} — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
+    u.push("  fusion version                        print version\n")
     u.push("  fusion config validate <config-bin>    check manifests without state or providers\n")
     u.push("  fusion plugin <subcommand>             plugin commands (run: fusion plugin --help)\n")
     u.push("  fusion backend <subcommand>            backend commands (run: fusion backend --help)\n")
@@ -317,6 +320,10 @@ priv fn usage() -> str {
 priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     try {
         let raw = std.os.args()
+        if raw.len() > 0 && raw[0] == "version" {
+            std.sys.Stdio.write_out("fusion ${fusion_version()}\n")?
+            return 0
+        }
         if raw.len() > 0 && (raw[0] == "--help" || raw[0] == "-h" || raw[0] == "help") {
             std.sys.Stdio.write_out(usage())?
             return 0

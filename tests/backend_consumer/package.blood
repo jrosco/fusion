@@ -1,6 +1,6 @@
 Package {
     name: "consumer"
-    version: "0.1.0"
+    version: "0.0.1-alpha"
     entry: "consumer.main"
     deps: [
         Dep { name: "fusion_backend_protocol", source: .Path { path: "../backend_protocol" }, caps: [] }

@@ -1,5 +1,7 @@
 # fusion
 
+Current release: **0.0.1-alpha**.
+
 A shareable, schema-agnostic infrastructure-as-code engine.
 
 Resources are opaque `{id, provider, config, depends_on}` records, diffs are by `id`, and all cloud
@@ -78,6 +80,7 @@ version numbers to bypass validation. See [upgrade and recovery](STATE.md#schema
 ## Usage
 
 ```console
+fusion --version
 fusion plan dev ./config
 fusion apply dev ./config
 fusion destroy dev
