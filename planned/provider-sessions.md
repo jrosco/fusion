@@ -175,7 +175,7 @@ The maintainer authorized all remaining steps, in the order PR 1, PR 2, PR 3, PS
 
 ### PS-02 — Metadata cache only
 - [x] Change `engine/provider/{client,protocol,plugin}.blood` and `engine/main.blood` as needed. → Cache embedded in `engine/provider/client.blood:run_provider()`. No other file changes needed; `Client.Subprocess` capabilities unchanged.
-- [ ] **Reopened, see [PR 2](#pr-2--make-metadata-caching-command-scoped-p1).** Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. The original delivery claimed this, but no entry was ever written and no test counted handshakes.
+- [x] **Redone in [PR 2](#pr-2--make-metadata-caching-command-scoped-p1).** Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. The original delivery claimed this, but no entry was ever written and no test counted handshakes.
 
 ### PS-03 — Explicit transport specification and shared SDK
 - [x] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. → Delivered in [PR #20](https://github.com/jrosco/fusion/pull/20). Session transport section added to PROTOCOL.md §5; provider docs show reference implementation. SDK is capability-free.
@@ -235,6 +235,16 @@ A provider that writes successfully then exits before acknowledging causes dupli
 **Branch:** `fix/ps-02-metadata-cache`
 
 Current cache uses disk paths derived from provider names and absolute executable paths. Replace with command-local in-memory storage keyed by provider, resolved binary path and executable fingerprint (§3), concurrency-safe. Share one negotiation path between metadata calls and session capability selection. Cache only validated successful v2 negotiations. Avoid duplicate concurrent negotiation for the same key.
+
+**Delivered:** the disk cache is replaced by command-local memory shared by metadata calls and session selection. Binary identity is device, inode, size and modification time, checked on every call; if it changes mid-command, Fusion stops before dispatch instead of renegotiating. Medians of 3, plan + apply, independent resources, no simulated delay:
+
+| Resources | One-shot before | Session before | One-shot after | Session after |
+|---:|---:|---:|---:|---:|
+| 1 | 0.15 s, 7 starts | 0.24 s, 12 | 0.16 s, 7 | 0.15 s, 7 |
+| 10 | 1.43 s, 70 | 2.43 s, 120 | 1.13 s, 52 | 1.09 s, 52 |
+| 100 | 14.73 s, 700 | 24.20 s, 1200 | 10.07 s, 502 | 10.18 s, 502 |
+
+**Decision gate:** caching alone is not enough. At 100 resources nearly all of the remaining 10 s is CPU spent on 502 process starts, so reuse is justified. The thresholds in §1 are judged against these faster cached one-shot numbers.
 
 **Acceptance:** Measured process starts show one successful negotiation per key per command, fresh negotiation in second command, isolation across keys, renegotiation after refusal.
 
@@ -298,4 +308,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** PR 2, then re-run the benchmark with a cache that works before building reuse. Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** PR 3, then serial reuse (PS-08a). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.

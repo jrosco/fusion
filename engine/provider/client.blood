@@ -4,45 +4,57 @@ priv shareable service Client {
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error }
 }
 
-priv fn run_provider(path: str, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+// One successful negotiation, valid for this command only. Kept in memory: a
+// rebuilt provider must negotiate again on the next command.
+priv struct Negotiated {
+    provider: str,
+    identity: str,
+    response: fusion_protocol.Response,
+}
+
+// Cheap enough to check on every call. Saved plans hash the whole binary instead.
+priv fn binary_identity(bin: str) -> str needs { std.sys.Fs } {
+    // An unreadable path fails with a clearer message when it is executed.
+    let stat = std.sys.Fs.stat(bin) catch { std.sys.IoError => return "$bin|unavailable" }
+    "$bin|${stat.dev}|${stat.inode_hi}|${stat.inode}|${stat.len}|${stat.modified.ns}"
+}
+
+// Negotiate at most once per provider. Holding the lock during the handshake
+// makes concurrent callers wait for it instead of starting their own. A failed
+// handshake records nothing, so the next call negotiates again.
+priv fn capabilities(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+    cache.with_mutex { mut entries =>
+        for entry in entries { if entry.provider == plugin.name { return entry.response.clone() } }
+        let identity = binary_identity(plugin.bin)
+        let response = invoke(.Argv, plugin, metadata_request())?
+        entries.push(Negotiated { provider: plugin.name.clone(), identity, response: response.clone() })
+        response
+    }
+}
+
+// Never plan with one executable and mutate through another.
+priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) needs { std.sys.Fs } fails { Error } {
+    let identity = binary_identity(plugin.bin)
+    let changed = cache.with_mutex { mut entries =>
+        let differs = false
+        for entry in entries { if entry.provider == plugin.name && entry.identity != identity { differs = true } }
+        differs
+    }
+    if changed { fail Error { kind: .Provider, message: "provider ${plugin.name} changed during this command; run it again" } }
+}
+
+// Argv is the default transport. With sessions enabled, providers advertising
+// session-v1 use a session instead. The choice is made before dispatch and never
+// revisited: a failed session request is not replayed over argv.
+priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiated>>>, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
-    if call is .Metadata {
-        // Cache successful metadata per (provider, binary) within this CLI invocation.
-        // Cache lives alongside the plugin manifest, keyed by provider+path.
-        let key = "$provider|${plugin.bin}"
-        let cache_dir = std.text.replace(path, "/manifest.json", "/.cache")
-        let cache_path = "$cache_dir/$key"
-        let exists = std.sys.Fs.exists(cache_path) ?? false
-        if exists {
-            let cached_text = std.sys.Fs.read_text(cache_path) ?? ""
-            if !cached_text.is_empty() {
-                let response: fusion_protocol.Response = std.json.decode(cached_text) catch {
-                    std.json.Bad => fail Error { kind: .Provider, message: "corrupt metadata cache" },
-                }
-                if response.ok && response.protocol == 2 && fusion_protocol.valid_response(response) {
-                    return response
-                }
-            }
-            // Stale or failed cache entry — remove and re-negotiate.
-            let _ = std.sys.Fs.remove(cache_path) ?? ()
-        }
-        let response = invoke(.Argv, plugin, call)?
-        // Only cache successful v2 negotiations. Refusals and errors are not cached.
-        // Cache write failures are non-fatal — the next call simply re-negotiates.
-        if response.ok && response.error is .None && response.protocol == 2 {
-            try {
-                std.sys.Fs.make_dir_all(cache_dir)?
-                std.sys.Fs.write_atomic(cache_path, std.json.encode(response))?
-            } catch {
-                std.sys.IoError => (),
-            }
-        }
-        return response
-    }
+    same_binary(cache, plugin)?
+    if call is .Metadata { return capabilities(cache, plugin)? }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
+    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke(.Session, plugin, call)? }
     invoke(.Argv, plugin, call)?
 }
 

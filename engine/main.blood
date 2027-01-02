@@ -1,26 +1,15 @@
 namespace fusion_engine
 
-// Argv is the default transport. With FUSION_SESSION=1, providers advertising
-// session-v1 use a session instead. The choice is made before dispatch and never
-// revisited: a failed session request is not replayed over argv.
-
-priv layer Client.Auto(path: str, session: bool): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Client.Auto(path: str, session: bool, move cache: Shared<Mutex<Vec<Negotiated>>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
-        auto_dispatch(path, session, resource, call)?
+        run_provider(path, session, cache, resource, call)?
     }
-}
-
-priv fn auto_dispatch(path: str, session: bool, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
-    if !session || call is .Metadata { return run_provider(path, resource, call)? }
-    let plugin = lookup_plugin(path, resource.provider)?
-    if plugin.protocol != 2 || resource.protocol != 2 { return run_provider(path, resource, call)? }
-    let info = invoke(.Argv, plugin, metadata_request())?
-    if !fusion_protocol.supports(info, "session-v1") { return run_provider(path, resource, call)? }
-    invoke(.Session, plugin, call)?
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let path = manifest_path()
-    let session_enabled = (std.sys.Env.var("FUSION_SESSION") ?? "0") == "1"
-    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session_enabled) } { dispatch() }
+    let session = (std.sys.Env.var("FUSION_SESSION") ?? "0") == "1"
+    let negotiated: Vec<Negotiated> = []
+    let cache = Shared.new_mutex(move negotiated)
+    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session, move cache) } { dispatch() }
 }
