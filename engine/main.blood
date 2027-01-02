@@ -1,18 +1,19 @@
 namespace fusion_engine
 
-priv layer Client.Auto(path: str, session: bool, move cache: Shared<Mutex<Vec<Negotiated>>>, move pool: Shared<Mutex<SessionPool>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Client.Auto(path: str, override: Option<str>, move cache: Shared<Mutex<Vec<Negotiated>>>, move pool: Shared<Mutex<SessionPool>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer close_pool(move pool)
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
-        run_provider(path, session, cache, pool, resource, call)?
+        run_provider(path, override, cache, pool, resource, call)?
     }
     fn rest() { release_idle(pool) }
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let path = manifest_path()
-    let session = (std.sys.Env.var("FUSION_SESSION") ?? "0") == "1"
+    // Overrides provider_session_mode for one command.
+    let override = std.sys.Env.var("FUSION_SESSION")
     let negotiated: Vec<Negotiated> = []
     let cache = Shared.new_mutex(move negotiated)
     let pool = new_pool()
-    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session, move cache, move pool) } { dispatch() }
+    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, override, move cache, move pool) } { dispatch() }
 }

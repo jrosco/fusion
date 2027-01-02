@@ -41,7 +41,7 @@ if operation == 'metadata':
     if os.getenv('VERSION') == '1':
         reply(protocol=1, capabilities=['exists','apply','destroy'])
     caps = ['read', 'plan', 'apply', 'destroy', 'import']
-    if os.getenv('FUSION_SESSION') == '1':
+    if os.getenv('FUSION_SESSION', 'off') != 'off':
         caps.append('session-v1')
     if os.getenv('OMIT'):
         caps.remove(os.environ['OMIT'])

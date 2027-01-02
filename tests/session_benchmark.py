@@ -31,7 +31,7 @@ def sample(binary, count, shape, session, parallelism, delay_ms):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = dict(PATH='/usr/bin:/bin', HOME=tmp, CLOUD=tmp, GIT_CONFIG_NOSYSTEM='1',
-                   IO_DELAY=str(delay_ms / 1000), FUSION_SESSION='1' if session else '0')
+                   IO_DELAY=str(delay_ms / 1000), FUSION_SESSION='auto' if session else 'off')
         for name, text in (('config', '#!/bin/sh\ncat desired\n'),
                            ('provider', (HERE/'session_provider.py').read_text())):
             (root/name).write_text(text)

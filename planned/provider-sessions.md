@@ -157,13 +157,13 @@ One process belongs to one CLI invocation and one provider identity. No cross-co
 
 Before a long approval wait, close idle sessions. On resume, recheck provider identity, saved-plan inputs, locks and source pins through the existing execution path. Recycle after a full reply, never mid-request. Close stdin, allow bounded graceful exit, then terminate and reap on timeout. Test success, errors, cancellation, broken pipes and orphan prevention. Do not claim process-tree cleanup for untested platforms.
 
-Proposed `fusion.json` controls, **not currently supported**:
+`fusion.json` controls, with their defaults:
 
 ```json
 {"provider_session_mode":"off","provider_session_recycle_after":100,"provider_session_idle_timeout_ms":30000}
 ```
 
-Validate types, enum values and positive bounded limits; settle maxima from the prototype. Engine owns recycling. Session mode is experimental and off by default. Ship `auto` as a default only after a separate review. No progress streaming, sockets, persistent daemon or backend protocol changes in this workstream.
+Limits are 1–1000000 requests and 1–3600000 ms. Saved plans bind these settings and the Fusion binary, so plans saved by an earlier release must be regenerated. `FUSION_SESSION` is not bound: transport does not change what a plan does. Engine owns recycling. Session mode is experimental and off by default. Ship `auto` as a default only after a separate review. No progress streaming, sockets, persistent daemon or backend protocol changes in this workstream.
 
 ## 4. Implementation sequence and acceptance gates
 
@@ -216,7 +216,7 @@ The maintainer authorized all remaining steps, in the order PR 1, PR 2, PR 3, PS
 | 4 | 5.55 s | 9.36 s | 2.69 s |
 | 8 | 3.09 s | not measured | 1.49 s |
 
-At parallelism 4, PS-08b is 3.5x faster than PS-08a and 2.1x faster than one-shot. One-shot also gained from parallel planning; before it, the same run took 17.47 s. `FUSION_SESSION=1 python3 tests/offline.py` now runs the whole offline suite over sessions.
+At parallelism 4, PS-08b is 3.5x faster than PS-08a and 2.1x faster than one-shot. One-shot also gained from parallel planning; before it, the same run took 17.47 s. `FUSION_SESSION=auto python3 tests/offline.py` (spelled `1` before PS-09) now runs the whole offline suite over sessions.
 
 The `feat/ps-08-pool-feasibility` branch is a stub: `Client.Pool` is never provided and still starts one child per request. It is superseded by PS-08a.
 
@@ -305,7 +305,7 @@ Both the PS-08a and small-stack gates pass. The mock provider is a Python script
 5. Push the branch, open a PR and squash-merge once every check passes, as authorized by the maintainer.
 
 ### PS-09 — Policy, recycling and diagnostics
-- [ ] Update `engine/cli/config.blood`, `README.md` and `docs/troubleshooting.md`. Cover off/auto/required, invalid values, idle expiry, recycling after N calls, identity changes, approval pauses and cleanup on every exit path. Keep config validation and metadata-only plugin tests independent of deployment sessions.
+- [x] Update `engine/cli/config.blood`, `README.md` and `docs/troubleshooting.md`. Cover off/auto/required, invalid values, idle expiry, recycling after N calls, identity changes, approval pauses and cleanup on every exit path. Keep config validation and metadata-only plugin tests independent of deployment sessions. → `FUSION_SESSION` accepts the same three modes and overrides `fusion.json` for one command; the earlier `1` is rejected. Idle limits are applied when the next request starts, not by a timer. Failures report the request number, bytes sent and elapsed time, never content.
 
 ### PS-10 — Cross-language conformance
 - [ ] Exercise the same session vectors through Python, TypeScript, Go and Blood **providers**, not merely configuration programs. Include a fixture with optional import/schema and two independent client contexts. Publish a capability matrix distinguishing tested behavior from planned ports.
@@ -331,4 +331,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** policy and diagnostics (PS-09). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** cross-language conformance (PS-10). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.

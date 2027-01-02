@@ -7,6 +7,20 @@ priv struct PooledChild {
     provider: str,
     identity: str,
     child: std.sys.IoChild,
+    calls: u64,
+    idle_since: u64,
+}
+
+// Exclusive use of one child, and how many requests it has completed.
+priv struct Lease {
+    child: std.sys.IoChild,
+    calls: u64,
+}
+
+@derive(Copy)
+priv struct SessionLimits {
+    recycle_after: u64,
+    idle_ns: u64,
 }
 
 // The engine never has more than --parallelism requests in flight, so `peak` is
@@ -47,23 +61,38 @@ priv fn take_idle(mut state: SessionPool, provider: str, identity: str) -> Optio
 }
 
 // Reserve a place for one request. Returns a matching idle child if there is
-// one, otherwise any idle child that must go to make room for a new one.
+// one, and the idle children that must go: expired ones, and one more if a new
+// child would otherwise not fit.
 priv struct Reservation {
     matching: Option<PooledChild>,
-    evicted: Option<PooledChild>,
+    leaving: Vec<PooledChild>,
 }
 
-priv fn reserve(mut state: SessionPool, provider: str, identity: str) -> Reservation {
+priv fn reserve(mut state: SessionPool, provider: str, identity: str, expired_before: u64) -> Reservation {
     state.busy += 1
     if state.busy > state.peak { state.peak = state.busy }
     let known = false
     for name in state.providers { if name == provider { known = true } }
     if !known { state.providers.push(provider.clone()) }
+    let leaving: Vec<PooledChild> = []
+    let index: u64 = 0
+    while index < state.idle.len() {
+        if state.idle[index].idle_since >= expired_before {
+            index += 1
+            continue
+        }
+        let entry = state.idle.swap_remove(index) catch { std.NotFound => break }
+        leaving.push(move entry)
+    }
     let matching = take_idle(mut state, provider, identity)
-    if matching is .Some { return Reservation { matching: move matching, evicted: .None } }
     let limit = if state.peak > state.providers.len() { state.peak } else { state.providers.len() }
-    let evicted: Option<PooledChild> = if state.busy + state.idle.len() > limit { evict(mut state) } else { .None }
-    Reservation { matching: move matching, evicted: move evicted }
+    if matching is .None && state.busy + state.idle.len() > limit {
+        match evict(mut state) {
+            .Some(entry) => leaving.push(move entry),
+            .None => (),
+        }
+    }
+    Reservation { matching: move matching, leaving: move leaving }
 }
 
 // Prefer the provider with the most idle children, so each keeps one if possible.
@@ -85,19 +114,15 @@ priv fn evict(mut state: SessionPool) -> Option<PooledChild> {
 // Reuse an idle child or start one. Nothing has been sent yet, so replacing a
 // child that died or spoke out of turn while idle cannot repeat an operation.
 // Every successful checkout must end in checkin or discard.
-priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
-    let Reservation { matching, evicted } = pool.with_mutex { mut state => reserve(mut state, plugin.name, identity) }
-    match move evicted {
-        .Some(entry) => {
-            let leaving: Vec<PooledChild> = [move entry]
-            retire_all(move leaving)
-        },
-        .None => (),
-    }
+priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, limits: SessionLimits) -> Lease needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+    let now = std.sys.Clock.now()
+    let expired_before: u64 = if now > limits.idle_ns { now - limits.idle_ns } else { 0 }
+    let Reservation { matching, leaving } = pool.with_mutex { mut state => reserve(mut state, plugin.name, identity, expired_before) }
+    retire_all(move leaving)
     match move matching {
         .Some(entry) => {
-            let PooledChild { child, .. } = move entry
-            if is_quiet(mut child) { return child }
+            let PooledChild { child, calls, .. } = move entry
+            if is_quiet(mut child) { return Lease { child: move child, calls } }
             child.abort()
         },
         .None => (),
@@ -114,7 +139,7 @@ priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity
     std.sys.arg(mut command, "serve")
     // No timeout_ns: it limits the child's whole life, not one request. Every
     // read and write is bounded by its request deadline instead.
-    std.sys.spawn_io(command, std.sys.SpawnOptions {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch {
         std.sys.IoError { kind, .. } => {
@@ -122,6 +147,7 @@ priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity
             fail Error { kind: .Provider, message: "cannot start ${plugin.name} session: $kind" }
         },
     }
+    Lease { child: move child, calls: 0 }
 }
 
 priv fn release_slot(pool: Shared<Mutex<SessionPool>>) {
@@ -146,8 +172,17 @@ priv fn is_quiet(mut child: std.sys.IoChild) -> bool {
     }
 }
 
-priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move child: std.sys.IoChild) {
-    let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move child }
+// Return a child after a valid reply, or retire it once it has served its share.
+priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, limits: SessionLimits, move lease: Lease) needs { std.sys.Clock, std.sys.Process } {
+    let Lease { child, calls } = move lease
+    let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move child, calls, idle_since: std.sys.Clock.now() }
+    if calls >= limits.recycle_after {
+        // Still counted as busy until it has exited, so the ceiling holds.
+        let leaving: Vec<PooledChild> = [move entry]
+        retire_all(move leaving)
+        release_slot(pool)
+        return
+    }
     pool.with_mutex { mut state =>
         state.busy -= 1
         state.idle.push(move entry)
