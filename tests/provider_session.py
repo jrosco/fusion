@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import tempfile
+import time
 import unittest
 
 BUILD = tempfile.TemporaryDirectory()
@@ -23,6 +24,21 @@ LOST_REPLIES = ('crash', 'wrongid', 'truncated', 'nolf', 'malformed', 'badversio
 def resource(name, *deps, size=1):
     return dict(id=name, provider='mock', depends_on=list(deps),
                 config=json.dumps({'Item': dict(name=name, data='x' * size)}))
+
+
+def running(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except FileNotFoundError:
+        return False
+
+
+def wait_until(condition, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError('condition not met in time')
+        time.sleep(0.01)
 
 
 class Session(unittest.TestCase):
@@ -57,7 +73,15 @@ class Session(unittest.TestCase):
         text = p.stdout + p.stderr
         self.assertEqual(p.returncode == 0, ok, text)
         self.assertNotIn('SECRET-MARKER', text)
+        self.assertEqual(self.alive(), [])
         return text
+
+    def pids(self, since=0):
+        return [int(line.split()[1]) for line in self.lines('ops')[since:]]
+
+    def alive(self):
+        """Provider processes that outlived the command."""
+        return [pid for pid in set(self.pids()) if running(pid)]
 
     def apply(self, *args, **kw):
         return self.cli('apply', 'dev', '--auto-apply', *args, **kw)
@@ -100,17 +124,11 @@ class Session(unittest.TestCase):
                 self.assert_locked(text)
 
     def test_partial_mutation_write(self):
-        # Only the mutation fails: reads must succeed first, so break serve from apply onward.
+        # Larger than a pipe, so the write fails after the provider took some of it.
         self.desired(resource('a', size=90000))
-        source = (self.root/'provider').read_text()
-        source = source.replace("    for line in sys.stdin:\n",
-                                "    if (root/'ops').exists() and ' plan ' in (root/'ops').read_text():\n"
-                                "        os.read(0, 10)\n        os._exit(1)\n    for line in sys.stdin:\n")
-        self.script('provider', source)
-        text = self.apply(ok=False)
-        self.assertEqual(self.lines('effects'), [])
+        text = self.apply(ok=False, MODE='partial', FAULT_OP='plan')
         self.assertEqual(self.ops('apply'), [])
-        self.assertIn('lock retained for recovery', text)
+        self.assert_locked(text)
 
     def test_reply_then_exit_is_acknowledged(self):
         self.apply(MODE='exitafter')
@@ -211,6 +229,95 @@ class Session(unittest.TestCase):
 
     def starts(self, kind):
         return self.lines('starts').count(kind)
+
+    def test_one_process_serves_a_command(self):
+        items = [resource(f'r{i}') for i in range(10)]
+        self.desired(*items)
+        for command in (('plan', 'dev'), ('apply', 'dev', '--auto-apply'), ('refresh', 'dev', '--auto-apply'),
+                        ('destroy', 'dev', '--auto-apply')):
+            with self.subTest(command=command[0]):
+                before, serves = len(self.lines('ops')), self.starts('serve')
+                self.cli(*command)
+                self.assertEqual(len(set(self.pids(before))), 1)
+                self.assertEqual(self.starts('serve') - serves, 1)
+                self.assertGreaterEqual(len(self.pids(before)), 10)
+
+    def test_request_ids_are_unique(self):
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        self.apply('--parallelism', '4', MODE='transient', FAULT_OP='read')
+        ids = self.lines('ids')
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_one_process_per_provider(self):
+        self.script('second', (self.root/'provider').read_text())
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.desired(*[dict(resource(f'r{i}'), provider=('mock', 'second')[i % 2]) for i in range(6)])
+        self.apply()
+        self.assertEqual(self.starts('serve'), 2)
+        self.assertEqual(len(set(self.pids())), 2)
+
+    def test_refusals_and_retries_keep_the_process(self):
+        self.cli('plan', 'dev', MODE='transient', FAULT_OP='read')
+        self.assertEqual(len(set(self.pids())), 1)
+        self.apply(ok=False, MODE='refuse')
+        self.assertEqual(self.starts('serve'), 2)
+
+    def test_idle_exit_is_replaced_without_replay(self):
+        for operation in ('read', 'plan', 'apply'):
+            with self.subTest(operation=operation):
+                self.reset()
+                self.desired(resource('a'), resource('b'))
+                self.apply(MODE='exitafter', FAULT_OP=operation)
+                self.assertEqual(self.lines('effects'), ['session apply a', 'session apply b'])
+                self.assertEqual(len(self.ops()), 6)
+                self.assertGreater(len(set(self.pids())), 1)
+
+    def test_parallel_requests_use_separate_processes(self):
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        self.apply('--parallelism', '4', IO_DELAY='0.05')
+        applied = {line.split()[1] for line in self.lines('ops') if ' apply ' in line}
+        self.assertGreaterEqual(len(applied), 4)
+        self.assertEqual(len(self.lines('effects')), 8)
+
+    def start(self, *args, **env):
+        p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,
+                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)
+        self.addCleanup(lambda: (p.kill(), p.communicate()) if p.poll() is None else p.stdout.close())
+        return p
+
+    def test_processes_close_before_approval(self):
+        p = self.start('apply', 'dev')
+        wait_until(lambda: len(self.ops('plan')) == 1)
+        wait_until(lambda: not self.alive())
+        self.assertIsNone(p.poll())
+        self.assertEqual(self.ops('apply'), [])
+        out, _ = p.communicate('y\n', timeout=20)
+        self.assertEqual(p.returncode, 0, out)
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assertEqual(len(set(self.pids())), 2)
+        self.assertEqual(self.alive(), [])
+
+    def test_provider_replaced_during_approval(self):
+        p = self.start('apply', 'dev')
+        wait_until(lambda: len(self.ops('plan')) == 1)
+        wait_until(lambda: not self.alive())
+        self.script('next', (self.root/'provider').read_text())
+        (self.root/'next').rename(self.root/'provider')
+        out, _ = p.communicate('y\n', timeout=20)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('changed during this command', out)
+        self.assertEqual(self.lines('effects'), [])
+
+    def test_killed_command_leaves_no_process(self):
+        p = self.start('apply', 'dev', '--auto-apply', IO_DELAY='0.3')
+        wait_until(lambda: self.ops('apply'))
+        p.kill()
+        p.communicate()
+        wait_until(lambda: not self.alive())
+        # The provider finished the request it had accepted; the lock still stands.
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.apply(ok=False)
+        self.assertEqual(self.lines('effects'), ['session apply a'])
 
     def test_one_negotiation_per_command(self):
         for session in '01':

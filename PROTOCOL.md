@@ -306,6 +306,13 @@ reply. Partial output does not extend it.
 | `request_id` | string | yes | The engine's ID echoed back. |
 | `response` | object | yes | The **existing v2 Response object** (same contract as §5 calls). |
 
+**Lifetime:** the engine keeps one idle process per provider for the duration of a
+command, and may start more for parallel work. Expect requests for different
+resources on the same process, in any order, and do not rely on earlier ones.
+Exit with status zero on EOF; a process still running one second later is killed.
+Do not exit between requests: if a mutation was already being written, its
+outcome is unknown. Processes are closed before Fusion waits for approval.
+
 **Validation order:** parse the frame → validate `request_id`, `op`, and arity →
 dispatch → return the v2 response. A malformed, oversized, or duplicate-key
 frame must terminate non-zero without inventing a reply ID. A valid `request_id`

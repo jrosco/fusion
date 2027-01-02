@@ -1,14 +1,13 @@
 namespace fusion_engine
 
-// Session transport (session-v1). One child per request for now; reuse is
-// PS-08a. Selecting a session is final: no failure here may reach argv, because
-// the provider could already have executed the request.
+// Session transport (session-v1). Selecting a session is final: no failure here
+// may reach argv, because the provider could already have executed the request.
 
-priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn session_once(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let operation = fusion_protocol.operation(call)
     let name = plugin.name.clone()
     let settings = read_engine_config()?
-    let request_id = "1"
+    let request_id = next_request_id(pool)
     let .Some(frame) = fusion_protocol.session_frame(request_id, call) else {
         fail Error { kind: .Provider, message: "$name $operation is not available through a session" }
     }
@@ -17,50 +16,33 @@ priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusi
         fail Error { kind: .Provider, message: "$name $operation request exceeds the 1 MiB session frame limit" }
     }
     line.push("\n")
-    // No timeout_ns: it limits the child's whole life, not one request. Every
-    // read and write below is bounded by the request deadline instead.
-    let command = std.sys.command(plugin.bin)
-    std.sys.arg(mut command, "v2")
-    std.sys.arg(mut command, "serve")
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
-    }) catch {
-        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot start $name session: $kind" },
-    }
+    let child = checkout(pool, plugin, identity)?
     // From the first write the provider may act, so every failure is uncertain.
-    let deadline = std.sys.Clock.now() + settings.provider_timeout_ms * 1000000
-    let text = session_exchange(mut child, line, deadline) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => {
-            child.abort()
-            fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms")
-        },
-        std.sys.IoError { kind, .. } => {
-            child.abort()
-            fail protocol_failure(call, move "$name $operation session failed: $kind")
-        },
-        std.Malformed => {
-            child.abort()
-            fail protocol_failure(call, move "$name $operation returned invalid UTF-8")
-        },
+    let response = session_reply(mut child, line, request_id, settings.provider_timeout_ms) catch {
         Error { message, .. } => {
             child.abort()
             fail protocol_failure(call, move "$name $operation $message")
         },
     }
-    // A complete reply settles the request; how the child exits does not matter.
-    retire(move child)
-    let response = session_response(text, request_id) catch {
-        Error { message, .. } => fail protocol_failure(call, move "$name $operation $message"),
+    check_response(plugin, call, response) catch {
+        failure => {
+            child.abort()
+            fail failure
+        },
     }
-    check_response(plugin, call, response)?
+    checkin(pool, plugin, identity, move child)
     response
 }
 
-// EOF asks the provider to exit. Kill it if it has not done so within a second.
-priv fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
-    child.close_stdin()
-    let _ = child.wait_within(1000000000) ?? .None
-    child.abort()
+priv fn session_reply(mut child: std.sys.IoChild, line: str, request_id: str, timeout_ms: u64) -> fusion_protocol.Response needs { std.sys.Clock } fails { Error } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1000000
+    let text = session_exchange(mut child, line, deadline) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail Error { kind: .Provider, message: "timeout after ${timeout_ms}ms" },
+        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "session failed: $kind" },
+        std.Malformed => fail Error { kind: .Provider, message: "returned invalid UTF-8" },
+        Error { kind, message } => fail Error { kind, message },
+    }
+    session_response(text, request_id)?
 }
 
 priv fn remaining(deadline: u64) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {

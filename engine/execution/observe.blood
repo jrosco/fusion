@@ -22,7 +22,7 @@ priv fn observe_stack(goal: Goal, current: [Resource], approval: Approval) -> Ve
         next.push(imported)
         let ordered = order_resources(next)?
         std.sys.Stdio.write_out("import $provider:$id as $logical (state only)\n")?
-        if !approval.auto_import && !confirm("record this resource? [y/N] ") { fail Error { kind: .Cancelled, message: "import cancelled" } }
+        if !approval.auto_import && !approve("record this resource? [y/N] ") { fail Error { kind: .Cancelled, message: "import cancelled" } }
         return ordered
     }
     let next: Vec<Resource> = []
@@ -40,6 +40,6 @@ priv fn observe_stack(goal: Goal, current: [Resource], approval: Approval) -> Ve
         }
         next.push(resource)
     }
-    if changed && !approval.auto_apply && !confirm("record observed state? [y/N] ") { fail Error { kind: .Cancelled, message: "refresh cancelled" } }
+    if changed && !approval.auto_apply && !approve("record observed state? [y/N] ") { fail Error { kind: .Cancelled, message: "refresh cancelled" } }
     next
 }

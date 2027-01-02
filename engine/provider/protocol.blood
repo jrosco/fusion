@@ -6,7 +6,7 @@ priv fn metadata_request() -> fusion_protocol.Request {
 
 priv fn negotiate(name: str, bin: str) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
     let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
-    let response = invoke(.Argv, probe, metadata_request())?
+    let response = invoke(probe, metadata_request())?
     require_capabilities(name, response)?
     response
 }
@@ -59,31 +59,35 @@ priv fn check_response(plugin: PluginEntry, call: fusion_protocol.Request, respo
     }
 }
 
-@derive(Copy)
-priv enum Transport { Argv, Session }
-
-priv fn attempt(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
-    match transport {
-        .Argv => invoke_once(plugin, call)?,
-        .Session => session_once(plugin, call)?,
+// Retry only an explicit, structured transient rejection of a read-only call.
+priv fn with_retries(call: fusion_protocol.Request, attempt: () -> fusion_protocol.Response fails E) -> fusion_protocol.Response needs { std.sys.Clock } fails E {
+    let response = attempt()?
+    if fusion_protocol.mutates(call) { return response }
+    for delay in [100i64, 200] {
+        let .Some(problem) = response.error else { break }
+        if !problem.retryable { break }
+        std.sys.Clock.sleep(std.time.millis(delay))
+        response = attempt()?
     }
+    response
 }
 
-// Retry only an explicit, structured transient rejection of a read-only call.
-priv fn invoke(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn accepted(plugin: PluginEntry, call: fusion_protocol.Request, response: fusion_protocol.Response) -> fusion_protocol.Response fails { Error } {
     let operation = fusion_protocol.operation(call)
-    let response = attempt(transport, plugin, call)?
-    if !fusion_protocol.mutates(call) {
-        for delay in [100i64, 200] {
-            let .Some(problem) = response.error else { break }
-            if !problem.retryable { break }
-            std.sys.Clock.sleep(std.time.millis(delay))
-            response = attempt(transport, plugin, call)?
-        }
-    }
     if response.error is .Some(problem) {
         fail Error { kind: .Provider, message: "${plugin.name} $operation [${problem.code}] ${problem.message} (retryable=${problem.retryable})" }
     }
     if !response.ok { fail Error { kind: .Provider, message: "${plugin.name} $operation failed: ${response.why}" } }
-    response
+    response.clone()
+}
+
+priv fn invoke(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let response = with_retries(call) { => invoke_once(plugin, call)? }?
+    accepted(plugin, call, response)?
+}
+
+priv fn invoke_session(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let identity = binary_identity(plugin.bin)
+    let response = with_retries(call) { => session_once(pool, plugin, identity, call)? }?
+    accepted(plugin, call, response)?
 }

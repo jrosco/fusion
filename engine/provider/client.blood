@@ -2,6 +2,14 @@ namespace fusion_engine
 
 priv shareable service Client {
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error }
+    // Let go of idle provider processes before a wait of unknown length.
+    fn rest()
+}
+
+// Close idle sessions first: the user may take minutes to answer.
+priv fn approve(prompt: str) -> bool needs { Client, std.sys.Stdio } {
+    Client.rest()
+    confirm(prompt)
 }
 
 // One successful negotiation, valid for this command only. Kept in memory: a
@@ -26,7 +34,7 @@ priv fn capabilities(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry)
     cache.with_mutex { mut entries =>
         for entry in entries { if entry.provider == plugin.name { return entry.response.clone() } }
         let identity = binary_identity(plugin.bin)
-        let response = invoke(.Argv, plugin, metadata_request())?
+        let response = invoke(plugin, metadata_request())?
         entries.push(Negotiated { provider: plugin.name.clone(), identity, response: response.clone() })
         response
     }
@@ -46,7 +54,7 @@ priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) 
 // Argv is the default transport. With sessions enabled, providers advertising
 // session-v1 use a session instead. The choice is made before dispatch and never
 // revisited: a failed session request is not replayed over argv.
-priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiated>>>, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiated>>>, pool: Shared<Mutex<SessionPool>>, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
@@ -54,8 +62,8 @@ priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiate
     if call is .Metadata { return capabilities(cache, plugin)? }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke(.Session, plugin, call)? }
-    invoke(.Argv, plugin, call)?
+    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke_session(pool, plugin, call)? }
+    invoke(plugin, call)?
 }
 
 priv fn provider_apply(r: Resource, previous: Option<str>) -> fusion_protocol.Response needs { Client } fails { Error } {
