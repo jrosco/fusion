@@ -411,8 +411,9 @@ class Engine(unittest.TestCase):
     def test_no_replace_unmanaged(self):
         self.install_v2()
         (self.root/'object-parent').write_text(P['config'])
-        self.cli('apply','dev','--auto-apply','--auto-import','--allow-replace',
-                 ok=False,ACTION='replace')
+        msg = self.cli('apply','dev','--auto-apply','--auto-import','--allow-replace',
+                       ok=False,ACTION='replace')
+        self.assertIn("invalid plan action 'replace'",msg)
         self.assertNotIn('destroy',self.operations())
 
     def test_import(self):

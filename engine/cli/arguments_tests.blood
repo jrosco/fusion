@@ -18,3 +18,12 @@ test "the second positional selects the config binary" {
     let e: Vec<str> = ["apply", "dev", "--auto-import", "--auto-apply"]
     assert config_of(e) == "./config"
 }
+
+test "apply accepts --auto-import and leaves it off by default" {
+    let given: Vec<str> = ["apply", "dev", "--auto-import"]
+    let parsed = cli.parse<FirstPassCli>(given)?
+    assert parsed.cmd is .Apply { auto_import: true, auto_apply: false, .. }
+    let plain: Vec<str> = ["apply", "dev", "--auto-apply"]
+    let other = cli.parse<FirstPassCli>(plain)?
+    assert other.cmd is .Apply { auto_import: false, auto_apply: true, .. }
+}
