@@ -1,27 +1,35 @@
 namespace probe
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process } {
+// Usage: probe PROVIDER FRAME... Sends each frame to one `v2 serve` child and
+// prints each reply, keeping stdin open throughout. A frame has 5 seconds.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 { return 1 }
-    let cmd = std.sys.command(args[1].clone())
+    let cmd = std.sys.command(args[0])
     std.sys.arg(mut cmd, "v2")
     std.sys.arg(mut cmd, "serve")
-    cmd.timeout_ns = 10000000000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch { std.sys.IoError => return 5 }
-    child.write_all("{\"request_id\":\"1\",\"op\":\"schema\",\"args\":[]}\n") catch {
-        std.sys.IoError => { child.abort(); return 6 }
+    for index in 1..args.len() {
+        let reply = ask(mut child, args[index]) catch {
+            std.sys.IoError | std.Malformed => { child.abort(); return 6 },
+        }
+        if !reply.ends_with("\n") { child.abort(); return 7 }
+        std.sys.Stdio.write_out(reply) catch { std.sys.IoError => { child.abort(); return 8 } }
     }
+    let exit = child.close_exit() catch { std.sys.IoError => return 9 }
+    if exit is .Code { code: 0 } { 0 } else { 10 }
+}
+
+priv fn ask(mut child: std.sys.IoChild, frame: str) -> str fails { std.sys.IoError, std.Malformed } {
+    child.write_all("$frame\n")?
     let buffer = std.bytes.Bytes.new()
     loop {
-        let n = child.read_stdout_some(mut buffer) catch {
-            std.sys.IoError => { child.abort(); return 7 }
-        }
-        if n == 0 { break }
+        let count = child.read_stdout_within(mut buffer, 5000000000)?
+        if count == 0 { break }
+        let view = buffer.view_of()
+        if view[view.len() - 1] == 10 { break }
     }
-    child.close_stdin()
-    let _ = child.wait() catch { std.sys.IoError => return 9 }
-    if buffer.view_of().len() == 0 { return 10 }
-    0
+    buffer.to_str()?
 }

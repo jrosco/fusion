@@ -62,7 +62,7 @@ priv fn check_response(plugin: PluginEntry, call: fusion_protocol.Request, respo
 @derive(Copy)
 priv enum Transport { Argv, Session }
 
-priv fn attempt(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn attempt(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     match transport {
         .Argv => invoke_once(plugin, call)?,
         .Session => session_once(plugin, call)?,
