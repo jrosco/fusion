@@ -62,6 +62,8 @@ priv enum FirstPassCmd {
         allow_replace: bool,
         @cli.Command(help: "Allow clearing lifecycle guards")
         allow_unprotect: bool,
+        @cli.Command(help: "Adopt pre-existing cloud resources without asking")
+        auto_import: bool,
     },
     @cli.Command(help: "Destroy every resource in the stack")
     Destroy {
@@ -127,7 +129,7 @@ priv fn dispatch_first_pass(parsed: FirstPassCli) -> u8 needs { std.tasks.Tasks,
             std.sys.Stdio.write_out(plan_run(backend, name, desired, options, path)?)?
             0
         },
-        .Apply { stack_or_path, config_bin, plan, parallelism, auto_apply, allow_replace, allow_unprotect } => {
+        .Apply { stack_or_path, config_bin, plan, parallelism, auto_apply, allow_replace, allow_unprotect, auto_import } => {
             let path = match stack_or_path {
                 .Some(value) => if value.contains("/") { value.clone() } else { (config_bin ?? "./config").clone() },
                 .None => (config_bin ?? "./config").clone(),
@@ -148,7 +150,7 @@ priv fn dispatch_first_pass(parsed: FirstPassCli) -> u8 needs { std.tasks.Tasks,
                 parallelism: parse_parallelism(parallelism)?,
                 auto_apply,
                 allow_replace,
-                auto_import: false,
+                auto_import,
             }
             std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired, saved, path }, approval, config.state_retention)?)?
             0
