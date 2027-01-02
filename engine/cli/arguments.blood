@@ -27,6 +27,146 @@ priv struct Options {
     parallelism: u64,
 }
 
+@derive(cli.Command)
+priv struct FirstPassGlobal {
+    @cli.Command(last_wins: true, value_name: "STATE", help: "State backend: file, git, or profile")
+    state_backend: Option<str>,
+}
+
+@derive(cli.Command)
+priv enum FirstPassCmd {
+    @cli.Command(help: "Render config, compare with state, report planned changes")
+    Plan {
+        @cli.Command(positional: true, value_name: "STACK", help: "Stack name, or config path if it contains '/'")
+        stack_or_path: Option<str>,
+        @cli.Command(positional: true, value_name: "CONFIG", help: "Config binary path (default: ./config)")
+        config_bin: Option<str>,
+        @cli.Command(last_wins: true, value_name: "FILE", help: "Save plan to FILE")
+        out: Option<str>,
+        @cli.Command(help: "Emit JSON plan report")
+        json: bool,
+    },
+    @cli.Command(help: "Reconcile cloud resources to match config")
+    Apply {
+        @cli.Command(positional: true, value_name: "STACK", help: "Stack name, or config path if it contains '/'")
+        stack_or_path: Option<str>,
+        @cli.Command(positional: true, value_name: "CONFIG", help: "Config binary path (default: ./config)")
+        config_bin: Option<str>,
+        @cli.Command(last_wins: true, value_name: "FILE", help: "Require this exact saved plan")
+        plan: Option<str>,
+        @cli.Command(last_wins: true, value_name: "N", help: "Parallel operations per batch (1-32)")
+        parallelism: Option<u64>,
+        @cli.Command(help: "Skip apply confirmation prompt")
+        auto_apply: bool,
+        @cli.Command(help: "Allow replacements (destroy then create)")
+        allow_replace: bool,
+        @cli.Command(help: "Allow clearing lifecycle guards")
+        allow_unprotect: bool,
+    },
+    @cli.Command(help: "Destroy every resource in the stack")
+    Destroy {
+        @cli.Command(positional: true, value_name: "STACK", help: "Stack name")
+        stack: str,
+        @cli.Command(last_wins: true, value_name: "N", help: "Parallel operations per batch (1-32)")
+        parallelism: Option<u64>,
+        @cli.Command(help: "Skip destroy confirmation prompt")
+        auto_apply: bool,
+        @cli.Command(help: "Allow replacements (destroy then create)")
+        allow_replace: bool,
+    },
+}
+
+@derive(cli.Command)
+@cli.Command(name: "fusion", about: "Shareable infrastructure engine")
+priv struct FirstPassCli {
+    global: FirstPassGlobal,
+    cmd: FirstPassCmd,
+}
+
+priv fn first_pass_candidate(raw: [str]) -> bool {
+    if raw.len() == 0 { return false }
+    if raw[0] == "apply" || raw[0] == "destroy" { return true }
+    raw[0] == "plan" && !(raw.len() >= 2 && raw[1] == "show")
+}
+
+priv fn parse_parallelism(width: Option<u64>) -> u64 fails { Error } {
+    let n = width ?? 1
+    if n == 0 || n > 32 { fail Error { kind: .Validation, message: "expected one --parallelism value from 1 to 32" } }
+    n
+}
+
+priv fn dispatch_first_pass(parsed: FirstPassCli) -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Error, std.json.Bad, std.Malformed, std.sys.Nonzero, std.sys.IoError } {
+    let config = read_engine_config()?
+    let selected = parsed.global.state_backend ?? config.backend.clone()
+    let backend = if selected == "git" { StateBackend.Git } else if selected == "file" { StateBackend.File } else {
+        experimental()?
+        StateBackend.External(open_store(config, selected)?)
+    }
+
+    match parsed.cmd {
+        .Plan { stack_or_path, config_bin, out, json } => {
+            let path = match stack_or_path {
+                .Some(value) => if value.contains("/") { value.clone() } else { (config_bin ?? "./config").clone() },
+                .None => (config_bin ?? "./config").clone(),
+            }
+            let stacks = load_stacks(path)?
+            let requested: Option<str> = match stack_or_path {
+                .Some(value) => if value.contains("/") { .None } else { .Some(value.clone()) },
+                .None => .None,
+            }
+            let name = select_stack(stacks, requested)?
+            let desired = find_resources(stacks, name)?
+            let options = Options {
+                args: [],
+                backend: parsed.global.state_backend.clone(),
+                unprotect: false,
+                json,
+                plan_file: out.clone(),
+                parallelism: 1,
+            }
+            std.sys.Stdio.write_out(plan_run(backend, name, desired, options, path)?)?
+            0
+        },
+        .Apply { stack_or_path, config_bin, plan, parallelism, auto_apply, allow_replace, allow_unprotect } => {
+            let path = match stack_or_path {
+                .Some(value) => if value.contains("/") { value.clone() } else { (config_bin ?? "./config").clone() },
+                .None => (config_bin ?? "./config").clone(),
+            }
+            let stacks = load_stacks(path)?
+            let requested: Option<str> = match stack_or_path {
+                .Some(value) => if value.contains("/") { .None } else { .Some(value.clone()) },
+                .None => .None,
+            }
+            let name = select_stack(stacks, requested)?
+            let desired = find_resources(stacks, name)?
+            let saved: Option<SavedPlan> = match plan {
+                .Some(file) => Option.Some(read_plan(file)?),
+                .None => Option.None<SavedPlan>,
+            }
+            let approval = Approval {
+                unprotect: allow_unprotect,
+                parallelism: parse_parallelism(parallelism)?,
+                auto_apply,
+                allow_replace,
+                auto_import: false,
+            }
+            std.sys.Stdio.write_out(reconcile(backend, name, .Apply { resources: desired, saved, path }, approval, config.state_retention)?)?
+            0
+        },
+        .Destroy { stack, parallelism, auto_apply, allow_replace } => {
+            let approval = Approval {
+                unprotect: false,
+                parallelism: parse_parallelism(parallelism)?,
+                auto_apply,
+                allow_replace,
+                auto_import: false,
+            }
+            std.sys.Stdio.write_out(reconcile(backend, stack, .Destroy, approval, config.state_retention)?)?
+            0
+        },
+    }
+}
+
 priv fn parse_options(raw: [str]) -> Options fails { Error } {
     if raw.len() >= 2 && raw[0] == "backend" && raw[1] == "migrate" {
         return Options { args: raw.to_vec(), backend: .None, unprotect: false, json: false, plan_file: .None, parallelism: 1 }
@@ -154,6 +294,10 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
                 std.sys.Stdio.write_out("- $value\n")?
             }
             return 0
+        }
+        if first_pass_candidate(raw) {
+            let parsed = cli.parse<FirstPassCli>(raw.clone()) catch { u => return cli.report(u) }
+            return dispatch_first_pass(parsed)?
         }
         if raw.len() >= 2 && ((raw[0] == "config" && raw[1] == "validate") ||
             (raw[0] == "plugin" && (raw[1] == "test" || raw[1] == "schema"))) {
