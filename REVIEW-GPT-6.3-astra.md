@@ -9,7 +9,7 @@ behaviour, start with the [README](README.md), [protocol](PROTOCOL.md) or
 
 | Workstream | Status | Next decision |
 | --- | --- | --- |
-| [Provider sessions](planned/provider-sessions.md) | PS-01 and PS-02 authorized, not implemented | Benchmark first, then measure the metadata cache separately. Stop unless the remaining cost justifies PS-03–11 and the maintainer approves proceeding. |
+| [Provider sessions](planned/provider-sessions.md) | In remediation; PS-02 and PS-07 reopened | Remaining work is authorized: PR 1 (duplicate mutations) first, then the metadata cache, framing, serial reuse (PS-08a) and the parallel pool (PS-08b). Sessions stay off by default. |
 | [State backends](planned/state-backends.md) | SB-01–07 merged; SB-08–12 on hold | Resume only on explicit request. S3 is not available. |
 | [CI/CD approvals](planned/cicd-approvals.md) | Phase 5F proposed | Agree on trust boundaries, approvals and artifact handling before implementation. |
 

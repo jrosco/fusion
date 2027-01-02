@@ -2,7 +2,7 @@
 
 [Current tracker](../REVIEW-GPT-6.3-astra.md) · [Planning conventions](README.md)
 
-**Status:** PS-01 and PS-02 delivered in [PR #19](https://github.com/jrosco/fusion/pull/19). PS-03 delivered in [PR #20](https://github.com/jrosco/fusion/pull/20). PS-04, PS-06, and PS-07 delivered together in [PR #21](https://github.com/jrosco/fusion/pull/21). PS-05 delivered in [fusion-provider-examples main](https://github.com/jrosco/fusion-provider-examples/tree/6a9e95e). PS-08 feasibility branch open at `feat/ps-08-pool-feasibility`. **Remediation review complete** — four follow-up PRs identified: mutation recovery (P0), metadata cache scoping (P1), session framing (P1), and bounded session reuse (P1). The provider sessions (PS) workstream is independent of state backends; SB-08 through SB-12 remain on hold.
+**Status:** in remediation. PS-01, PS-03 and PS-05 are delivered ([PR #19](https://github.com/jrosco/fusion/pull/19), [PR #20](https://github.com/jrosco/fusion/pull/20), [fusion-provider-examples `6a9e95e`](https://github.com/jrosco/fusion-provider-examples/tree/6a9e95e)). PS-04 and PS-06 shipped in [PR #21](https://github.com/jrosco/fusion/pull/21) with known defects. **PS-02 and PS-07 are reopened:** the cache never hits and recovery was never tested through the engine. The maintainer has authorized the remaining work, PR 1 through PS-11, including merging. Sessions stay off by default. This workstream is independent of state backends; SB-08 through SB-12 remain on hold.
 
 **Goal:** Reduce repeated process startup without changing what gets planned, applied, checkpointed or recovered. A provider author should be able to implement either transport from the published wire contract alone.
 
@@ -23,9 +23,21 @@ The review ran a compiled CLI against mock providers at four resource counts usi
 | 100 | 1 | 5.963 | 7.927 | 13.890 | 300 | 400 |
 | 500 | 1 | 29.332 | 41.131 | 70.463 | 1,500 | 2,000 |
 
-Parallelism showed no benefit with mock providers (zero I/O wait — all CPU-bound). 500 resources at parallelism=4 took 79.2s vs 70.5s serial.
+These runs say nothing about parallelism: every benchmark resource depends on the previous one, so apply can never form a wave wider than one. Measuring it needs independent resources and simulated I/O delay.
 
-With the metadata cache (PS-02), repeated negotiation per provider is eliminated within a CLI command. Per the original estimate, 70 process starts for the 10-resource workload drops to ~52. Measured at 100 resources: 700 starts without cache → ~600 with cache (one metadata call per provider instead of per resource).
+**Correction (review of `efe6c42`).** The PS-02 cache never hits. Its file name embeds the provider's absolute path, so the write targets a directory that does not exist and the error is discarded. The table above is therefore uncached: 7 starts per resource, 700 at 100 resources. A working cache should need about 502. With `FUSION_SESSION=1`, 10 resources took at least 140 starts and 2.75 s against 70 starts and 1.42 s with sessions off (single runs), because every request renegotiates metadata and starts its own `serve` child.
+
+### Performance thresholds
+
+Set before implementation, measured as median plan + apply wall time with the mock provider:
+
+| Gate | Requirement |
+|---|---|
+| PS-08a | At 100 resources, at least 50% below one-shot with sessions off |
+| PS-08b | At parallelism 4, on independent resources with simulated I/O delay, at least 1.5x faster than PS-08a and faster than one-shot at parallelism 4 |
+| Small stacks | At 1 resource, no more than 10% slower than one-shot |
+
+If PS-08b misses its gate after reasonable tuning, record the numbers and do not merge it.
 
 **Decision gate:** deliver PS-01 and PS-02 independently. Measure the remaining startup cost. If caching alone meets the target workload's needs, stop there. Do not justify a pool with projected speedups. Agree on representative workloads and performance thresholds before PS-03.
 
@@ -155,7 +167,7 @@ Validate types, enum values and positive bounded limits; settle maxima from the 
 
 ## 4. Implementation sequence and acceptance gates
 
-Only PS-01 and PS-02 are authorized. Merging this design does not authorize later work. PS-03, PS-04, PS-06, and PS-07 were delivered as a group with explicit gates. PS-05 and PS-08–11 remain gated on further maintainer decision. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record milestone evidence here; update the root index when the decision changes. New filenames below are proposed.
+The maintainer authorized all remaining steps, in the order PR 1, PR 2, PR 3, PS-08a, PS-08b, PS-09, PS-10, PS-11, and merging each once its checks pass. Enabling sessions by default is not authorized. Use separate linked worktrees and review PRs per repository. Start with failing tests for new behavior, verify the failure, implement, rerun focused tests, then verify a clean staged export. Record milestone evidence here; update the root index when the decision changes. New filenames below are proposed.
 
 ### PS-01 — Baseline and benchmark harness
 - [x] Add `tests/session_benchmark.py` using temporary HOME, mock providers, fresh per-sample storage and real CLI calls. Record process starts separately from operations, retries, installation and approvals. Fail on incorrect replies, changed results or nonzero exits. → Delivered in [PR #19](https://github.com/jrosco/fusion/pull/19).
@@ -163,7 +175,7 @@ Only PS-01 and PS-02 are authorized. Merging this design does not authorize late
 
 ### PS-02 — Metadata cache only
 - [x] Change `engine/provider/{client,protocol,plugin}.blood` and `engine/main.blood` as needed. → Cache embedded in `engine/provider/client.blood:run_provider()`. No other file changes needed; `Client.Subprocess` capabilities unchanged.
-- [x] Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. Only successful v2 negotiations cached. Corrupt/stale entries self-heal. 29/29 Blood tests + 115/115 offline integration tests pass.
+- [ ] **Reopened, see [PR 2](#pr-2--make-metadata-caching-command-scoped-p1).** Compare uncached and cached argv results. Require one handshake per unchanged identity per command outside explicit revalidation, unchanged data calls, plans and checkpoints. → First metadata call per (provider, binary) negotiates; subsequent calls replay cached response. The original delivery claimed this, but no entry was ever written and no test counted handshakes.
 
 ### PS-03 — Explicit transport specification and shared SDK
 - [x] Update `PROTOCOL.md`, `docs/providers.md` and add `protocol/session.blood`, `protocol/session_tests.blood`. → Delivered in [PR #20](https://github.com/jrosco/fusion/pull/20). Session transport section added to PROTOCOL.md §5; provider docs show reference implementation. SDK is capability-free.
@@ -182,15 +194,22 @@ Only PS-01 and PS-02 are authorized. Merging this design does not authorize late
 - [x] Test argv-only, session-capable and falsely advertising providers, including a child hanging on the first request. No silent downgrade or duplicated operation. → Session mode gated behind `FUSION_SESSION=1` env var. Subprocess-only providers continue working unchanged (116/116 pass). Session-capable providers route through Session layer; failures fall through to Subprocess. Falsely-advertising providers still rely on Subprocess fallback.
 
 ### PS-07 — Recovery qualification (release blocker)
-- [x] Inject crashes before and after resource writes, truncated replies, duplicate or incorrect IDs, malformed successes, missing outputs, timeouts, ambiguous delivery and a failed checkpoint. Verify mutation counts, state contents, lock retention and no later dependency wave. Verify no raw secret markers in diagnostics. → Python transport tests (`tests/session_transport.py`) cover: crash before write (no artifact, non-zero exit), truncated reply (EOF mid-response), malformed reply handling, non-retryable failure on one resource while session serves others. Delivered in [PR #21](https://github.com/jrosco/fusion/pull/21).
-- [x] Prove that retry budgets match argv semantics and that valid refusals are not classified as completed effects. Do not expose session writes until these cases pass. → Session mode is OFF by default (`FUSION_SESSION=1` to enable). Mutations never auto-retried through session transport. Session layer uses same `invoke()` retry logic as Subprocess for metadata. Valid refusals (`InvalidRequest`) keep serving; uncertain writes terminate session. Session writes are gated behind explicit opt-in; default path is unchanged Subprocess.
+- [ ] **Reopened, see [PR 1](#pr-1--prevent-duplicate-mutations-p0).** Inject crashes before and after resource writes, truncated replies, duplicate or incorrect IDs, malformed successes, missing outputs, timeouts, ambiguous delivery and a failed checkpoint. Verify mutation counts, state contents, lock retention and no later dependency wave. Verify no raw secret markers in diagnostics. → Python transport tests (`tests/session_transport.py`) cover: crash before write (no artifact, non-zero exit), truncated reply (EOF mid-response), malformed reply handling, non-retryable failure on one resource while session serves others. They never run the Fusion CLI, so they qualify the mock provider, not engine recovery.
+- [ ] **Reopened.** Prove that retry budgets match argv semantics and that valid refusals are not classified as completed effects. Do not expose session writes until these cases pass. → Session mode is OFF by default (`FUSION_SESSION=1` to enable). Mutations never auto-retried through session transport. Session layer uses same `invoke()` retry logic as Subprocess for metadata. Valid refusals (`InvalidRequest`) keep serving; uncertain writes terminate session. Session writes are gated behind explicit opt-in; default path is unchanged Subprocess.
 - [ ] **RELEASE BLOCKER (found by remediation review):** A disposable provider that writes successfully then exits before acknowledging `apply` triggers duplicate mutation: when session transport fails, the engine falls through to argv one-shot and re-executes the write. Replace catch-all fallback with explicit outcomes. Once a mutation may have been sent, classify missing/invalid acknowledgement as uncertain — discard child, stop later waves, retain recovery lock. Never infer mutation failure from process exit alone. See [remediation PR 1](#pr-1--prevent-duplicate-mutations-p0).
 
-### PS-08 — Parallel session pooling
-- [ ] Add `engine/provider/pool.blood`; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Test real overlap, mixed providers, reuse, starvation, idle eviction, exhaustion, cancellation, lock loss and completion in reverse order. Assert total live child count never exceeds the configured ceiling. → Pool layer compiled against Blood 0.0.25 (`engine/provider/pool.blood`, `Client.Pool` accepting `std.sync.Mutex<Vec<PoolEntry>>` parameter). Python transport proof: 5 ops through one `v2 serve` child, stdin open between requests (13/13 pass). Remediation review proved owned-entry checkout from Mutex: check out PoolEntry under lock, perform I/O outside lock, return under second short lock. See [remediation PR 4](#pr-4--implement-bounded-session-reuse-p1).
-- [ ] Repeat the mixed peer-refusal and failed-publication regression. Preserve recovery precedence and prevent a second request on a leased session.
+### PS-08a — Serial session reuse
+- [ ] Keep one live child per provider identity and reuse it across requests. Contract and acceptance: [PR 4](#pr-4--implement-serial-session-reuse-ps-08a-p1).
 
-### Remediation — Follow-up work (from [remediation review](https://github.com/jrosco/fusion/issues/8029))
+### PS-08b — Parallel session pool
+- [ ] Extend PS-08a to several children; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Bound total live children across providers by `--parallelism`, with fair bounded waits and eviction of idle nonmatching sessions.
+- [ ] Test real overlap, mixed providers, starvation, exhaustion, cancellation, lock loss and completion in reverse order. Assert total live child count never exceeds the ceiling.
+- [ ] Repeat the mixed peer-refusal and failed-publication regression. Preserve recovery precedence and prevent a second request on a leased session.
+- [ ] Extend the benchmark with independent resources and simulated I/O delay, then apply the §1 gate.
+
+The `feat/ps-08-pool-feasibility` branch is a stub: `Client.Pool` is never provided and still starts one child per request. It is superseded by PS-08a.
+
+### Remediation — Follow-up work (from the remediation review)
 
 An independent review of `main` at `fc16673`, PS-08 at `088db0d`, and the Python reference provider at `6a9e95e` identified one release blocker and three P1 quality improvements. All four should be delivered before enabling sessions by default. No Blood upgrade is required.
 
@@ -201,9 +220,11 @@ An independent review of `main` at `fc16673`, PS-08 at `088db0d`, and the Python
 A provider that writes successfully then exits before acknowledging causes duplicate writes — the engine falls through catch-all session failure to argv one-shot and re-executes the mutation. This is the release blocker.
 
 - Reproduce: append-only effect log in a disposable provider, crash after write, verify duplicate effect via real CLI.
-- Replace catch-all fallback with explicit outcomes: allow one-shot fallback only before dispatch. Accept a valid refusal as a refusal, not as a reason to replay.
+- Remove the fallback entirely, as §3 requires. Once session transport is selected, a failed launch is a provider failure, never a one-shot call. Accept a valid refusal as a refusal, not as a reason to replay.
+- Classify uncertain mutations as `.Recovery`. Session errors are currently all `.Provider`, which releases the lock, so removing the fallback alone is not enough.
+- Give session reads the existing `retryable:true` budget. The fallback currently hides that they have none.
 - Once a mutation may have been sent, classify missing/invalid acknowledgement as uncertain. Discard child, stop later waves, retain recovery lock, preserve confirmed peer checkpoints.
-- Test: partial writes, crash after effect, timeout, wrong ID, truncated reply, known refusal, uncertain mutation alongside successful peer.
+- Test through the real CLI: partial writes, crash after effect, timeout, wrong ID, truncated reply, known refusal, uncertain mutation alongside successful peer.
 
 **Acceptance:** Each lost-acknowledgement case records exactly one effect, no argv replay, nonzero CLI exit and retained recovery lock.
 
@@ -211,30 +232,34 @@ A provider that writes successfully then exits before acknowledging causes dupli
 
 **Branch:** `fix/ps-02-metadata-cache`
 
-Current cache uses disk paths derived from provider names and absolute executable paths. Replace with command-local in-memory storage keyed by provider and resolved binary path, concurrency-safe. Share one negotiation path between metadata calls and session capability selection. Cache only validated successful v2 negotiations. Avoid duplicate concurrent negotiation for the same key.
+Current cache uses disk paths derived from provider names and absolute executable paths. Replace with command-local in-memory storage keyed by provider, resolved binary path and executable fingerprint (§3), concurrency-safe. Share one negotiation path between metadata calls and session capability selection. Cache only validated successful v2 negotiations. Avoid duplicate concurrent negotiation for the same key.
 
-**Acceptance:** One successful negotiation per key per command, fresh negotiation in second command, isolation across keys, renegotiation after refusal.
+**Acceptance:** Measured process starts show one successful negotiation per key per command, fresh negotiation in second command, isolation across keys, renegotiation after refusal.
 
 #### PR 3 — Fix framing and the native transport probe (P1)
 
 **Branch:** `fix/ps-04-session-framing`
 
-The Blood probe uses the wrong argument for the provider executable path and reads stdout EOF instead of one LF-terminated JSON frame. The engine must use `args[0]` for the binary, read one LF-terminated UTF-8 frame, leave stdin open between requests, and flush each request. Enforce frame limits, monotonic deadline, correlation validation, and protocol version checks.
+The Blood probe uses the wrong argument for the provider executable path and reads stdout EOF instead of one LF-terminated JSON frame. The probe must use `args[0]` for the binary. Probe and engine must read one LF-terminated UTF-8 frame, leave stdin open between requests, and flush each request. Enforce frame limits, monotonic deadline, correlation validation, and protocol version checks.
+
+`Command.timeout_ns` is a whole-lifetime budget, not a per-request one: a healthy reused child was killed when it expired. Compute one monotonic deadline per request and pass the remaining time to each `read_stdout_within`, so partial output cannot extend it. Bound writes against the same deadline.
 
 **Acceptance:** Native probe completes against reference provider without argument workaround or EOF deadlock. Malformed responses fail closed. No failed mutation is replayed.
 
-#### PR 4 — Implement bounded session reuse (P1)
+#### PR 4 — Implement serial session reuse (PS-08a, P1)
 
 **Branch:** `feat/ps-08-session-pool` · **Depends on:** PRs 1–3
 
-Owned-entry checkout from `Mutex<Vec<PoolEntry>>` was proven feasible during review: check out entry under lock, perform I/O outside lock, return under second short lock. One PID served five sequential operations (`plan → apply → read → destroy → read`).
+Owned-entry checkout from `Mutex<Vec<PoolEntry>>` is proven in Blood 0.0.25: check out under lock, perform I/O outside it, return under a second short lock. One PID served five sequential requests. `IoChild` is linear, so the pool is too: its owner must outlive `dispatch()` and drain it on every exit path.
 
-- Key entries by provider and executable identity. Enforce exclusive checkout, one request per child, unique correlated IDs, bounded capacity and bounded waits.
+- Close idle children before any approval prompt and revalidate provider identity on resume (§3).
+- Set `timeout_ns` only as a long backstop and retire children well before it expires.
+- Key entries by provider and executable identity. Enforce exclusive checkout, one request in flight per child and unique correlated IDs. Capacity limits and waits belong to PS-08b.
 - Discard failed children. Drain and reap all children on normal completion, failure and cancellation.
-- Add CLI tests for one-PID reuse, independent providers, concurrent checkout, capacity pressure, failure eviction, process cleanup and fresh-versus-warm equivalence.
+- Add CLI tests for one-PID reuse, independent providers, failure eviction, approval pauses, process cleanup and fresh-versus-warm equivalence.
 - Benchmark one-shot vs pooled at 1, 10, 100, 500 resources. Capture process starts, operation counts, elapsed time and CPU.
 
-**Acceptance:** Five sequential operations reuse one PID in the integrated engine. Concurrent tests show bounded children, no simultaneous child use, no leaked processes. Keep default activation unchanged.
+**Acceptance:** Five sequential operations reuse one PID in the integrated engine. No simultaneous child use, no leaked processes, and the §1 PS-08a and small-stack gates pass. Keep default activation unchanged.
 
 #### Verification for every PR
 
@@ -242,7 +267,7 @@ Owned-entry checkout from `Mutex<Vec<PoolEntry>>` was proven feasible during rev
 2. Run `blood check`, `blood test`, `blood build fusion_engine.main -o ./fusion`, `python3 tests/session_vectors.py`, `python3 tests/session_transport.py`, `python3 tests/offline.py`. Verify session-off and session-on coverage.
 3. Run reference provider's `python3 tests/session.py` in its own checkout.
 4. Disposable HOME, state and mock providers only. No live AWS.
-5. Once authorized, push branch and open PR. Leave merging to maintainer.
+5. Push the branch, open a PR and squash-merge once every check passes, as authorized by the maintainer.
 
 ### PS-09 — Policy, recycling and diagnostics
 - [ ] Update `engine/cli/config.blood`, `README.md` and `docs/troubleshooting.md`. Cover off/auto/required, invalid values, idle expiry, recycling after N calls, identity changes, approval pauses and cleanup on every exit path. Keep config validation and metadata-only plugin tests independent of deployment sessions.
@@ -271,4 +296,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next decision:** PS-01 through PS-07 (including PS-05) are delivered across PRs #19, #20, #21, and `fusion-provider-examples` main. The session transport pipeline is end-to-end: SDK → probe → engine layer → dispatch wiring → recovery tests. The engine dispatches through Session when `FUSION_SESSION=1` and the provider advertises `session-v1`, falling back to Subprocess on failure. All 196 tests pass. **A remediation review identified one release blocker (duplicate mutation on lost acknowledgement) and three P1 fixes (metadata cache scoping, session framing, bounded pool reuse).** These four follow-up PRs must land before enabling sessions by default. The remaining startup cost is still ~140ms per resource — session transport does not yet reduce process starts (one `spawn_io` per request). PS-08 (parallel session pooling) is the next performance milestone. PS-09–11 remain deferred. No 1.0 dependency, release date or automatic rollout is implied.
+**Next step:** PR 1, then PR 2, then re-run the benchmark with a cache that works before building reuse. Do not set `FUSION_SESSION=1` on a real stack until PR 1 lands. Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
