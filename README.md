@@ -1,6 +1,6 @@
 # fusion
 
-Current release: **0.0.1-alpha**.
+Current release: **0.0.2-alpha**.
 
 A shareable, schema-agnostic infrastructure-as-code engine.
 
