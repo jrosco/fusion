@@ -1,0 +1,27 @@
+namespace fusion_engine
+
+/// Starter scaffold for Blood's derived CLI parser.
+///
+/// This is intentionally small and isolated so you can evolve it into a
+/// command/enum shape that matches Fusion's full CLI over time.
+@derive(cli.Command)
+pub struct CliScaffold {
+    @cli.Command(short: "n", help: "Example numeric option", default: "1")
+    pub count: u64,
+
+    @cli.Command(positional: true, help: "Example positional values")
+    pub values: Vec<str>,
+}
+
+/// Parses CLI words using Blood stdlib `cli.parse`.
+pub fn parse_scaffold(words: Vec<str>) -> CliScaffold fails { cli.Usage } {
+    cli.parse<CliScaffold>(words)?
+}
+
+test "scaffold parses option and positionals" {
+    let parsed = parse_scaffold(["-n", "2", "alpha", "beta"].to_vec())?
+    assert parsed.count == 2
+    assert parsed.values.len() == 2
+    assert parsed.values[0] == "alpha"
+    assert parsed.values[1] == "beta"
+}
