@@ -116,6 +116,8 @@ def serve():
             sys.stdout.buffer.flush()
         elif faulty and mode == 'dupkey':
             send('{"request_id":"other",' + reply[1:] + '\n')
+        elif faulty and mode == 'dupnested':
+            send(reply.replace('"protocol": 2', '"protocol": 2, "protocol": 2') + '\n')
         elif faulty and mode == 'extrafield':
             send(json.dumps(dict(json.loads(reply), note='x')) + '\n')
         elif faulty and mode == 'drip':
@@ -151,4 +153,7 @@ if __name__ == '__main__':
     elif serving:
         serve()
     else:
-        print(json.dumps(handle(sys.argv[2], sys.argv[3:])))
+        response = handle(sys.argv[2], sys.argv[3:])
+        if mode == 'verbose' and sys.argv[2] == fault_op:
+            sys.stdout.write(' ' * (130 << 20))
+        print(json.dumps(response))

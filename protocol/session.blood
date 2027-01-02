@@ -115,6 +115,18 @@ pub fn session_reply(request_id: str, response: Response) -> SessionReply {
     SessionReply { request_id: request_id.clone(), response: response.clone() }
 }
 
+/// The reply to a schema operation. Its response carries a raw JSON document,
+/// which Response has no field for.
+@derive(std.Json)
+pub struct SessionSchemaReply {
+    request_id: str,
+    response: SchemaResponse,
+}
+
+pub fn session_schema_reply(request_id: str, schema: str) -> SessionSchemaReply {
+    SessionSchemaReply { request_id: request_id.clone(), response: SchemaResponse { protocol: 2, ok: true, schema: schema.clone() } }
+}
+
 /// Build a transport-level rejection (malformed frame, wrong arity, etc.).
 /// These use InvalidRequest, not provider-level error codes.
 pub fn session_refusal(request_id: str, reason: str) -> SessionReply {

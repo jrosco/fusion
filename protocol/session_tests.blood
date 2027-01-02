@@ -108,3 +108,8 @@ test "session input separates refusals from malformed frames" {
     }
     assert read_session_frame("{\"request_id\":\"7\",\"op\":\"read\",\"args\":[\"x\"]}") is .Dispatch
 }
+
+test "schema replies embed the document" {
+    let text = std.json.encode(session_schema_reply("4", "{\"type\":\"object\"}"))
+    assert text == "{\"request_id\":\"4\",\"response\":{\"protocol\":2,\"ok\":true,\"schema\":{\"type\":\"object\"}}}"
+}

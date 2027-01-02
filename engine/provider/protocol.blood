@@ -25,6 +25,15 @@ priv fn protocol_failure(call: fusion_protocol.Request, move message: str) -> Er
     Error { kind: .Provider, message }
 }
 
+// Errors that mean the executable was not run. Anything else may follow a change.
+priv fn never_started(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .NotFound | .Denied | .NotPermitted | .NotDir | .IsDir => true,
+        .Other { code } => code == 7 || code == 8, // E2BIG, ENOEXEC
+        _ => false,
+    }
+}
+
 priv fn invoke_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let operation = fusion_protocol.operation(call)
     let name = plugin.name.clone()
@@ -35,7 +44,11 @@ priv fn invoke_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusio
     for arg in fusion_protocol.arguments(call) { std.sys.arg(mut command, arg) }
     let result = std.sys.Process.run_status(command) catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms"),
-        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" },
+        std.sys.IoError { kind, .. } => {
+            if never_started(kind) { fail Error { kind: .Provider, message: "cannot execute $name $operation at $bin: $kind" } }
+            // Too much output, for example: the provider ran, so its effect is unknown.
+            fail protocol_failure(call, move "$name $operation failed while running: $kind")
+        },
     }
     if result.timed_out { fail protocol_failure(call, move "$name $operation timeout after ${settings.provider_timeout_ms}ms") }
     if !(result.status is .Code { code: 0 }) {
