@@ -1,9 +1,11 @@
 namespace fusion_engine
 
-priv layer Client.Auto(path: str, session: bool, move cache: Shared<Mutex<Vec<Negotiated>>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Client.Auto(path: str, session: bool, move cache: Shared<Mutex<Vec<Negotiated>>>, move pool: Shared<Mutex<SessionPool>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    defer close_pool(move pool)
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
-        run_provider(path, session, cache, resource, call)?
+        run_provider(path, session, cache, pool, resource, call)?
     }
+    fn rest() { release_idle(pool) }
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {
@@ -11,5 +13,6 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let session = (std.sys.Env.var("FUSION_SESSION") ?? "0") == "1"
     let negotiated: Vec<Negotiated> = []
     let cache = Shared.new_mutex(move negotiated)
-    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session, move cache) } { dispatch() }
+    let pool = new_pool()
+    provide { std.sys.Host, std.tasks.PoolTasks, Client.Auto(path, session, move cache, move pool) } { dispatch() }
 }

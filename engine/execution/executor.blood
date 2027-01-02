@@ -100,10 +100,10 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
             fail Error { kind: .Cancelled, message: "replacement requires --allow-replace" }
         }
     }
-    if plan.importing && !approval.auto_import && !confirm("import existing resources? [y/N] ") {
+    if plan.importing && !approval.auto_import && !approve("import existing resources? [y/N] ") {
         fail Error { kind: .Cancelled, message: "import cancelled" }
     }
-    if !approval.auto_apply && !confirm("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
+    if !approval.auto_apply && !approve("execute this plan? [y/N] ") { fail Error { kind: .Cancelled, message: "cancelled" } }
     // Interactive approval may take minutes. Validate live inputs again if we waited.
     if goal is .Apply { saved: .Some(saved), path, .. } && (!approval.auto_apply || (plan.importing && !approval.auto_import)) {
         let context = PlanContext { backend: backend.clone(), stack: stack.clone(), base: base.clone(), path: path.clone() }

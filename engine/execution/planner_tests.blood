@@ -7,6 +7,7 @@ priv layer Client.Missing: Client {
         if call is .Plan { return fusion_protocol.Response { ok: true, protocol: 2, action: .Some("create") } }
         fail Error { message: "unexpected mutation while planning" }
     }
+    fn rest() {}
 }
 
 test "drift is planned without process access or stale previous configuration" {

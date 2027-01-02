@@ -1,0 +1,128 @@
+namespace fusion_engine
+
+// Live provider children owned by one command. A child is checked out by taking
+// it from the pool, so no other request can reach it, and no lock is held while
+// it works. Only a child whose last reply was valid is ever returned.
+priv struct PooledChild {
+    provider: str,
+    identity: str,
+    child: std.sys.IoChild,
+}
+
+priv struct SessionPool {
+    idle: Vec<PooledChild>,
+    issued: u64,
+}
+
+priv fn new_pool() -> Shared<Mutex<SessionPool>> {
+    let idle: Vec<PooledChild> = []
+    Shared.new_mutex(SessionPool { idle: move idle, issued: 0 })
+}
+
+// Request IDs are unique for the command, including retries.
+priv fn next_request_id(pool: Shared<Mutex<SessionPool>>) -> str {
+    let issued = pool.with_mutex { mut state =>
+        state.issued += 1
+        state.issued
+    }
+    "$issued"
+}
+
+priv fn take_idle(mut state: SessionPool, provider: str, identity: str) -> Option<PooledChild> {
+    for index in 0..state.idle.len() {
+        if state.idle[index].provider == provider && state.idle[index].identity == identity {
+            let entry = state.idle.swap_remove(index) catch { std.NotFound => return .None }
+            return .Some(move entry)
+        }
+    }
+    .None
+}
+
+// Reuse an idle child or start one. Nothing has been sent yet, so replacing a
+// child that died or spoke out of turn while idle cannot repeat an operation.
+priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
+    let found = pool.with_mutex { mut state => take_idle(mut state, plugin.name, identity) }
+    match move found {
+        .Some(entry) => {
+            let PooledChild { child, .. } = move entry
+            if is_quiet(mut child) { return child }
+            child.abort()
+        },
+        .None => (),
+    }
+    let command = std.sys.command(plugin.bin)
+    std.sys.arg(mut command, "v2")
+    std.sys.arg(mut command, "serve")
+    // No timeout_ns: it limits the child's whole life, not one request. Every
+    // read and write is bounded by its request deadline instead.
+    std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch {
+        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot start ${plugin.name} session: $kind" },
+    }
+}
+
+// An idle child must be running with nothing to say.
+priv fn is_quiet(mut child: std.sys.IoChild) -> bool {
+    let unexpected = std.bytes.Bytes.new()
+    try {
+        if child.try_wait()? is .Some { return false }
+        let _ = child.read_stdout_within(mut unexpected, 0)?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .TimedOut,
+    }
+}
+
+// Keep one idle child per provider. Parallel requests may start more; those
+// retire here when they finish.
+priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move healthy: std.sys.IoChild) needs { std.sys.Process } {
+    let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move healthy }
+    let extra: Option<PooledChild> = pool.with_mutex { mut state =>
+        let spare = take_idle(mut state, plugin.name, identity)
+        state.idle.push(move entry)
+        move spare
+    }
+    match move extra {
+        .Some(old) => {
+            let PooledChild { child, .. } = move old
+            retire(move child)
+        },
+        .None => (),
+    }
+}
+
+// EOF asks the provider to exit. Kill it if it has not done so within a second.
+priv fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let _ = child.wait_within(1000000000) ?? .None
+    child.abort()
+}
+
+priv fn retire_all(move idle: Vec<PooledChild>) needs { std.sys.Process } {
+    for entry in move idle {
+        let PooledChild { child, .. } = move entry
+        retire(move child)
+    }
+}
+
+// Before a long wait, such as an approval prompt.
+priv fn release_idle(pool: Shared<Mutex<SessionPool>>) needs { std.sys.Process } {
+    let idle = pool.with_mutex { mut state =>
+        let taken: Vec<PooledChild> = []
+        loop {
+            let entry = state.idle.pop() catch { std.NotFound => break }
+            taken.push(move entry)
+        }
+        move taken
+    }
+    retire_all(move idle)
+}
+
+// Runs when the command ends, however it ends.
+priv fn close_pool(move pool: Shared<Mutex<SessionPool>>) needs { std.sys.Process } {
+    Shared.release_mutex_with(move pool) { move state =>
+        let SessionPool { idle, .. } = move state
+        retire_all(move idle)
+    }
+}

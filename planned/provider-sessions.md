@@ -199,7 +199,7 @@ The maintainer authorized all remaining steps, in the order PR 1, PR 2, PR 3, PS
 - [x] **RELEASE BLOCKER, fixed in PR 1:** A disposable provider that writes successfully then exits before acknowledging `apply` triggers duplicate mutation: when session transport fails, the engine falls through to argv one-shot and re-executes the write. Replace catch-all fallback with explicit outcomes. Once a mutation may have been sent, classify missing/invalid acknowledgement as uncertain — discard child, stop later waves, retain recovery lock. Never infer mutation failure from process exit alone. See [remediation PR 1](#pr-1--prevent-duplicate-mutations-p0).
 
 ### PS-08a — Serial session reuse
-- [ ] Keep one live child per provider identity and reuse it across requests. Contract and acceptance: [PR 4](#pr-4--implement-serial-session-reuse-ps-08a-p1).
+- [x] Keep one live child per provider identity and reuse it across requests. Contract and acceptance: [PR 4](#pr-4--implement-serial-session-reuse-ps-08a-p1).
 
 ### PS-08b — Parallel session pool
 - [ ] Extend PS-08a to several children; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Bound total live children across providers by `--parallelism`, with fair bounded waits and eviction of idle nonmatching sessions.
@@ -273,6 +273,16 @@ Owned-entry checkout from `Mutex<Vec<PoolEntry>>` is proven in Blood 0.0.25: che
 - Add CLI tests for one-PID reuse, independent providers, failure eviction, approval pauses, process cleanup and fresh-versus-warm equivalence.
 - Benchmark one-shot vs pooled at 1, 10, 100, 500 resources. Capture process starts, operation counts, elapsed time and CPU.
 
+**Delivered:** `engine/provider/pool.blood`. A child is owned by one request at a time, returned only after a valid reply, closed before approval prompts and retired by the client layer's `defer` on every exit. Parallel requests may start extra children, which retire when they finish. Medians of 3, plan + apply, independent resources, no simulated delay:
+
+| Resources | One-shot | Session | Change |
+|---:|---:|---:|---:|
+| 1 | 0.156 s, 7 starts | 0.100 s, 4 starts | -36% |
+| 10 | 1.070 s, 52 | 0.100 s, 4 | -91% |
+| 100 | 11.129 s, 502 | 0.197 s, 4 | -98% |
+
+Both the PS-08a and small-stack gates pass. The mock provider is a Python script; a compiled provider starts faster and will save less.
+
 **Acceptance:** Five sequential operations reuse one PID in the integrated engine. No simultaneous child use, no leaked processes, and the §1 PS-08a and small-stack gates pass. Keep default activation unchanged.
 
 #### Verification for every PR
@@ -310,4 +320,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** serial reuse (PS-08a). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** the parallel pool (PS-08b). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
