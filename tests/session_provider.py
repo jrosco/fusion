@@ -152,8 +152,15 @@ def serve():
                 time.sleep(0.001)
             send(reply + '\n')
             os._exit(0)
+        elif faulty and mode == 'chatty':
+            send(reply + '\n')
+            time.sleep(0.05)
+            while True:
+                send('x' * 65536)
         else:
             send(reply + '\n')
+    if mode == 'linger':
+        time.sleep(60)
 
 
 if __name__ == '__main__':

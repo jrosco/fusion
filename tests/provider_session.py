@@ -363,6 +363,19 @@ class Session(unittest.TestCase):
         self.assertEqual(self.lines('effects'), ['session apply a'])
         self.assert_locked(text)
 
+    def test_slow_exits_share_one_second(self):
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        begin = time.monotonic()
+        self.cli('plan', 'dev', '--parallelism', '4', MODE='linger', IO_DELAY='0.02')
+        self.assertEqual(len(self.lines('serves')), 4)
+        self.assertLess(time.monotonic() - begin, 2.5)
+
+    def test_late_output_discards_the_process(self):
+        # The write has been acknowledged, so output after it changes nothing.
+        self.apply(MODE='chatty')
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
     def start(self, *args, **env):
         p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,
                      stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)

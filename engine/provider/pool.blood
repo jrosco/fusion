@@ -84,12 +84,12 @@ priv fn evict(mut state: SessionPool) -> Option<PooledChild> {
 // Reuse an idle child or start one. Nothing has been sent yet, so replacing a
 // child that died or spoke out of turn while idle cannot repeat an operation.
 // Every successful checkout must end in checkin or discard.
-priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
+priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Process } fails { Error } {
     let Reservation { matching, evicted } = pool.with_mutex { mut state => reserve(mut state, plugin.name, identity) }
     match move evicted {
         .Some(entry) => {
-            let PooledChild { child, .. } = move entry
-            retire(move child)
+            let leaving: Vec<PooledChild> = [move entry]
+            retire_all(move leaving)
         },
         .None => (),
     }
@@ -142,22 +142,32 @@ priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity:
     }
 }
 
-// EOF asks the provider to exit. Kill it if it has not done so within a second.
-priv fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
-    child.close_stdin()
-    let _ = child.wait_within(1000000000) ?? .None
-    child.abort()
-}
-
-priv fn retire_all(move idle: Vec<PooledChild>) needs { std.sys.Process } {
+// EOF asks the provider to exit. All children share one second to do so, then
+// any still running are killed.
+priv fn retire_all(move idle: Vec<PooledChild>) needs { std.sys.Clock, std.sys.Process } {
+    for index in 0..idle.len() { idle[index].child.close_stdin() }
+    let deadline = std.sys.Clock.now() + 1000000000
     for entry in move idle {
         let PooledChild { child, .. } = move entry
-        retire(move child)
+        finish(move child, deadline)
     }
 }
 
+// Read and drop late output so it cannot block the exit, up to one frame.
+priv fn finish(move child: std.sys.IoChild, deadline: u64) needs { std.sys.Clock, std.sys.Process } {
+    let ignored = std.bytes.Bytes.new()
+    while ignored.len() <= fusion_protocol.MAX_SESSION_FRAME {
+        let left = remaining(deadline) catch { std.sys.IoError => break }
+        let count = child.read_stdout_within(mut ignored, left) catch { std.sys.IoError => break }
+        if count > 0 { continue }
+        let _ = child.wait_within(left) ?? .None
+        break
+    }
+    child.abort()
+}
+
 // Before a long wait, such as an approval prompt.
-priv fn release_idle(pool: Shared<Mutex<SessionPool>>) needs { std.sys.Process } {
+priv fn release_idle(pool: Shared<Mutex<SessionPool>>) needs { std.sys.Clock, std.sys.Process } {
     let idle = pool.with_mutex { mut state =>
         let taken: Vec<PooledChild> = []
         loop {
@@ -170,7 +180,7 @@ priv fn release_idle(pool: Shared<Mutex<SessionPool>>) needs { std.sys.Process }
 }
 
 // Runs when the command ends, however it ends.
-priv fn close_pool(move pool: Shared<Mutex<SessionPool>>) needs { std.sys.Process } {
+priv fn close_pool(move pool: Shared<Mutex<SessionPool>>) needs { std.sys.Clock, std.sys.Process } {
     Shared.release_mutex_with(move pool) { move state =>
         let SessionPool { idle, .. } = move state
         retire_all(move idle)
