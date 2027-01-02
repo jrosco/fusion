@@ -1,6 +1,6 @@
 Package {
     name: "probe"
-    version: "0.1.0"
+    version: "0.0.1-alpha"
     entry: "probe.main"
     caps: [.Env, .Process, .Fs]
 }

@@ -1,6 +1,6 @@
 Package {
     name: "fixture"
-    version: "0.1.0"
+    version: "0.0.1-alpha"
     entry: "fixture.main"
     deps: [
         Dep { name: "fusion", source: .Path { path: "../core" }, caps: [.Stdio] }
