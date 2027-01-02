@@ -1,9 +1,8 @@
 namespace fusion_engine
 
-// Client dispatch: Subprocess is the default transport. When
-// FUSION_SESSION=1, providers advertising session-v1 use
-// Session transport, falling back to Subprocess on any failure.
-// Session transport is experimental (PS-06); off by default.
+// Argv is the default transport. With FUSION_SESSION=1, providers advertising
+// session-v1 use a session instead. The choice is made before dispatch and never
+// revisited: a failed session request is not replayed over argv.
 
 priv layer Client.Auto(path: str, session: bool): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
@@ -11,24 +10,13 @@ priv layer Client.Auto(path: str, session: bool): Client needs { std.sys.Clock, 
     }
 }
 
-priv fn auto_dispatch(manifest_path: str, use_session: bool, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
-    if !use_session { return run_provider(manifest_path, resource, call)? }
-
-    let provider = resource.provider.clone()
-    let plugin = lookup_plugin(manifest_path, provider)?
-
-    if plugin.protocol == 2 {
-        let info = invoke(plugin, metadata_request())?
-        if fusion_protocol.supports(info, "session-v1") {
-            let result = try { session_dispatch(manifest_path, resource, call)? }
-            match result {
-                .Ok(response) => return response,
-                .Err(_) => (), // Fall through to Subprocess
-            }
-        }
-    }
-
-    run_provider(manifest_path, resource, call)?
+priv fn auto_dispatch(path: str, session: bool, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+    if !session || call is .Metadata { return run_provider(path, resource, call)? }
+    let plugin = lookup_plugin(path, resource.provider)?
+    if plugin.protocol != 2 || resource.protocol != 2 { return run_provider(path, resource, call)? }
+    let info = invoke(.Argv, plugin, metadata_request())?
+    if !fusion_protocol.supports(info, "session-v1") { return run_provider(path, resource, call)? }
+    invoke(.Session, plugin, call)?
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {

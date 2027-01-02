@@ -6,7 +6,7 @@ priv fn metadata_request() -> fusion_protocol.Request {
 
 priv fn negotiate(name: str, bin: str) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
     let probe = PluginEntry { name: name.clone(), bin: bin.clone(), protocol: 2 }
-    let response = invoke(probe, metadata_request())?
+    let response = invoke(.Argv, probe, metadata_request())?
     require_capabilities(name, response)?
     response
 }
@@ -44,25 +44,41 @@ priv fn invoke_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusio
     let response: fusion_protocol.Response = std.json.decode(result.stdout) catch {
         std.json.Bad => fail protocol_failure(call, move "$name $operation returned invalid JSON response"),
     }
-    if response.protocol != 2 {
-        fail protocol_failure(call, move "$name $operation unsupported protocol ${response.protocol}; expected v2")
-    }
-    if !fusion_protocol.valid_response(response) {
-        fail protocol_failure(call, move "$name $operation inconsistent success/error fields")
-    }
+    check_response(plugin, call, response)?
     response
 }
 
-// Retry only an explicit, structured transient rejection of a read-only call.
-priv fn invoke(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+// Shared by both transports: the reply envelope is the same.
+priv fn check_response(plugin: PluginEntry, call: fusion_protocol.Request, response: fusion_protocol.Response) fails { Error } {
     let operation = fusion_protocol.operation(call)
-    let response = invoke_once(plugin, call)?
+    if response.protocol != 2 {
+        fail protocol_failure(call, move "${plugin.name} $operation unsupported protocol ${response.protocol}; expected v2")
+    }
+    if !fusion_protocol.valid_response(response) {
+        fail protocol_failure(call, move "${plugin.name} $operation inconsistent success/error fields")
+    }
+}
+
+@derive(Copy)
+priv enum Transport { Argv, Session }
+
+priv fn attempt(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match transport {
+        .Argv => invoke_once(plugin, call)?,
+        .Session => session_once(plugin, call)?,
+    }
+}
+
+// Retry only an explicit, structured transient rejection of a read-only call.
+priv fn invoke(transport: Transport, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let operation = fusion_protocol.operation(call)
+    let response = attempt(transport, plugin, call)?
     if !fusion_protocol.mutates(call) {
         for delay in [100i64, 200] {
             let .Some(problem) = response.error else { break }
             if !problem.retryable { break }
             std.sys.Clock.sleep(std.time.millis(delay))
-            response = invoke_once(plugin, call)?
+            response = attempt(transport, plugin, call)?
         }
     }
     if response.error is .Some(problem) {

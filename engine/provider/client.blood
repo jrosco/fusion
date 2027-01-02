@@ -28,7 +28,7 @@ priv fn run_provider(path: str, resource: Resource, call: fusion_protocol.Reques
             // Stale or failed cache entry — remove and re-negotiate.
             let _ = std.sys.Fs.remove(cache_path) ?? ()
         }
-        let response = invoke(plugin, call)?
+        let response = invoke(.Argv, plugin, call)?
         // Only cache successful v2 negotiations. Refusals and errors are not cached.
         // Cache write failures are non-fatal — the next call simply re-negotiates.
         if response.ok && response.error is .None && response.protocol == 2 {
@@ -43,7 +43,7 @@ priv fn run_provider(path: str, resource: Resource, call: fusion_protocol.Reques
     }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    invoke(plugin, call)?
+    invoke(.Argv, plugin, call)?
 }
 
 priv fn provider_apply(r: Resource, previous: Option<str>) -> fusion_protocol.Response needs { Client } fails { Error } {

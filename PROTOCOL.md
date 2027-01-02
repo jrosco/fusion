@@ -262,8 +262,13 @@ stored values; explicit cross-stack `StackOutput` references are supported (§3)
 
 Providers that advertise `session-v1` in their capabilities may also accept
 operations over a persistent stdio session instead of one-shot argv invocations.
-The protocol is specified in `protocol/session.blood`; no engine integration
-is shipped yet.
+The protocol is specified in `protocol/session.blood`. The engine uses it only
+when `FUSION_SESSION=1` is set, and never by default.
+
+Once the engine selects a session, it does not fall back to argv. A provider that
+advertises `session-v1` but cannot serve it fails the command. If a mutation was
+sent and no valid reply arrives, its outcome is unknown: Fusion stops and retains
+the stack lock for recovery, exactly as for a lost argv reply.
 
 **Start:** `./provider v2 serve` (no arguments, no startup banner, no ready frame).
 

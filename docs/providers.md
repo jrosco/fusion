@@ -48,7 +48,7 @@ Add `session-v1` to your metadata capabilities:
 {"protocol":2,"ok":true,"capabilities":["read","plan","apply","destroy","import","session-v1"]}
 ```
 
-The engine does not yet use sessions (PS-06). When it does, `session-v1`
+The engine uses sessions only when `FUSION_SESSION=1` is set. `session-v1`
 promises all four mandatory operations plus any advertised optional operations
 through both argv and session transports. Do not advertise `session-v1` until
 you implement `v2 serve`.
