@@ -3,6 +3,16 @@ namespace fusion_engine
 // Session transport (session-v1). Selecting a session is final: no failure here
 // may reach argv, because the provider could already have executed the request.
 
+@derive(Copy, Eq)
+priv enum SessionMode { Off, Auto, Required }
+
+priv fn session_mode(text: str, source: str) -> SessionMode fails { Error } {
+    if text == "off" { return .Off }
+    if text == "auto" { return .Auto }
+    if text == "required" { return .Required }
+    fail Error { kind: .Validation, message: "$source must be off, auto or required" }
+}
+
 priv fn session_once(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let operation = fusion_protocol.operation(call)
     let name = plugin.name.clone()
@@ -19,12 +29,15 @@ priv fn session_once(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, iden
         fail Error { kind: .Provider, message: "$name apply refused: this configuration could not be planned again within the 1 MiB session frame limit" }
     }
     line.push("\n")
-    let child = checkout(pool, plugin, identity)?
+    let limits = SessionLimits { recycle_after: settings.provider_session_recycle_after, idle_ns: settings.provider_session_idle_timeout_ms * 1000000 }
+    let Lease { child, calls } = checkout(pool, plugin, identity, limits)?
+    let started = std.sys.Clock.now()
     // From the first write the provider may act, so every failure is uncertain.
     let response = session_reply(mut child, line, request_id, settings.provider_timeout_ms) catch {
         Error { message, .. } => {
             discard(pool, move child)
-            fail protocol_failure(call, move "$name $operation $message")
+            let elapsed = (std.sys.Clock.now() - started) / 1000000
+            fail protocol_failure(call, move "$name $operation $message (session request $request_id, ${line.len()} bytes sent, $elapsed ms)")
         },
     }
     check_response(plugin, call, response) catch {
@@ -33,7 +46,7 @@ priv fn session_once(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, iden
             fail failure
         },
     }
-    checkin(pool, plugin, identity, move child)
+    checkin(pool, plugin, identity, limits, Lease { child: move child, calls: calls + 1 })
     response
 }
 

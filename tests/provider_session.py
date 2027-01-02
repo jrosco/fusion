@@ -50,7 +50,7 @@ class Session(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = dict(PATH='/usr/bin:/bin', HOME=tmp.name, CLOUD=tmp.name, FUSION_SESSION='1',
+        self.env = dict(PATH='/usr/bin:/bin', HOME=tmp.name, CLOUD=tmp.name, FUSION_SESSION='auto',
                         GIT_CONFIG_NOSYSTEM='1')
         self.script('config', '#!/bin/sh\ncat desired\n')
         self.script('provider', Path(__file__).with_name('session_provider.py').read_text())
@@ -194,7 +194,7 @@ class Session(unittest.TestCase):
         self.assertEqual(self.lines('effects'), ['argv apply a'])
 
     def test_off_by_default(self):
-        self.apply(FUSION_SESSION='0')
+        self.apply(FUSION_SESSION='off')
         self.assertNotIn('serve', self.lines('starts'))
 
     def test_frame_limit_is_inclusive(self):
@@ -329,7 +329,7 @@ class Session(unittest.TestCase):
     def test_parallel_plan_matches_serial(self):
         items = [resource(f'r{i}', *([f'r{i - 1}'] if i % 3 else [])) for i in range(12)]
         self.desired(*items)
-        for session in '01':
+        for session in ('off', 'auto'):
             with self.subTest(session=session):
                 wide = self.cli('plan', 'dev', '--parallelism', '4', SLOW_NAME='r0', FUSION_SESSION=session)
                 self.assertEqual(wide, self.cli('plan', 'dev', FUSION_SESSION=session))
@@ -423,6 +423,72 @@ class Session(unittest.TestCase):
                 out, _ = p.communicate('y\n', timeout=20)
                 self.assertEqual(p.returncode, 0, out)
 
+    def test_modes_from_settings(self):
+        del self.env['FUSION_SESSION']
+        for mode, transport in (('off', 'argv'), ('auto', 'session'), ('required', 'session')):
+            with self.subTest(mode=mode):
+                self.reset()
+                del self.env['FUSION_SESSION']
+                self.settings(provider_session_mode=mode)
+                self.apply()
+                self.assertEqual(self.lines('effects'), [f'{transport} apply a'])
+                self.cli('destroy', 'dev', '--auto-apply', FUSION_SESSION='off')
+                self.assertEqual(self.lines('effects')[1:], ['argv destroy a'])
+
+    def test_required_rejects_legacy_before_changes(self):
+        self.desired(resource('a'), resource('b'))
+        text = self.apply(ok=False, LEGACY='1', FUSION_SESSION='required')
+        self.assertIn('provider mock does not support session-v1', text)
+        self.assertEqual((self.ops(), self.lines('effects')), ([], []))
+        self.assertNotIn('lock retained', text)
+        self.apply(LEGACY='1')
+
+    def test_invalid_settings(self):
+        for name, values in (('provider_session_mode', ('on', '', 'AUTO')),
+                             ('provider_session_recycle_after', (0, 1000001)),
+                             ('provider_session_idle_timeout_ms', (0, 3600001))):
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    self.settings(**{name: value})
+                    self.assertIn(name + ' must be', self.cli('plan', 'dev', ok=False))
+        (self.root/'fusion.json').unlink()
+        self.assertIn('FUSION_SESSION must be', self.cli('plan', 'dev', ok=False, FUSION_SESSION='1'))
+        self.assertEqual(self.ops(), [])
+
+    def test_plugin_commands_ignore_session_settings(self):
+        before = self.starts('serve')
+        for mode in ('required', 'invalid'):
+            self.cli('plugin', 'test', self.root/'provider', LEGACY='1', FUSION_SESSION=mode)
+            self.cli('config', 'validate', './config', FUSION_SESSION=mode)
+        self.assertEqual(self.starts('serve'), before)
+
+    def test_recycles_after_limit(self):
+        self.settings(provider_session_recycle_after=3)
+        self.desired(*[resource(f'r{i}') for i in range(6)])
+        self.cli('plan', 'dev')
+        pids = self.pids()
+        self.assertEqual([pids.count(pid) for pid in dict.fromkeys(pids)], [3, 3, 3, 3])
+        live, _ = self.most_live('apply', 'dev', '--auto-apply', '--parallelism', '3', IO_DELAY='0.01')
+        self.assertLessEqual(live, 3)
+        self.assertEqual(len(self.lines('effects')), 6)
+
+    def test_idle_process_expires(self):
+        # Each provider's process sits idle while the other works for longer than the limit.
+        self.script('second', (self.root/'provider').read_text())
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.desired(resource('a'), dict(resource('b'), provider='second'), resource('c'))
+        self.settings(provider_session_idle_timeout_ms=100)
+        _, started = self.most_live('plan', 'dev', IO_DELAY='0.1')
+        self.assertEqual(started, 3)
+        self.settings(provider_session_idle_timeout_ms=5000)
+        _, started = self.most_live('plan', 'dev', IO_DELAY='0.1')
+        self.assertEqual(started, 2)
+
+    def test_failures_are_diagnosable(self):
+        text = self.apply(ok=False, MODE='malformed')
+        self.assertRegex(text, r'mock apply returned an invalid session reply '
+                               r'\(session request \d+, \d+ bytes sent, \d+ ms\)')
+
     def start(self, *args, **env):
         p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,
                      stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -464,7 +530,7 @@ class Session(unittest.TestCase):
         self.assertEqual(self.lines('effects'), ['session apply a'])
 
     def test_one_negotiation_per_command(self):
-        for session in '01':
+        for session in ('off', 'auto'):
             for command in (('plan', 'dev'), ('apply', 'dev', '--auto-apply'), ('refresh', 'dev'),
                             ('destroy', 'dev', '--auto-apply')):
                 with self.subTest(session=session, command=command[0]):
@@ -497,7 +563,7 @@ class Session(unittest.TestCase):
         self.assertEqual(self.starts('metadata'), 3)
 
     def test_replaced_binary_stops_before_mutation(self):
-        for session in '01':
+        for session in ('off', 'auto'):
             with self.subTest(session=session):
                 self.reset()
                 source = (self.root/'provider').read_text()
@@ -514,7 +580,7 @@ class Session(unittest.TestCase):
                 self.assert_unlocked()
 
     def test_replaced_link_target_stops_before_mutation(self):
-        for session in '01':
+        for session in ('off', 'auto'):
             with self.subTest(session=session):
                 self.reset()
                 source = (self.root/'provider').read_text()
@@ -530,7 +596,7 @@ class Session(unittest.TestCase):
                 self.assertEqual(self.lines('effects'), [])
 
     def test_argv_failure_after_running_is_uncertain(self):
-        text = self.apply(ok=False, FUSION_SESSION='0', MODE='verbose')
+        text = self.apply(ok=False, FUSION_SESSION='off', MODE='verbose')
         self.assertEqual(self.lines('effects'), ['argv apply a'])
         self.assert_locked(text)
 
@@ -538,7 +604,7 @@ class Session(unittest.TestCase):
         source = (self.root/'provider').read_text()
         self.script('provider', source.replace("    if operation == 'plan':\n",
                                                "    if operation == 'plan':\n        (root/'provider').chmod(0o600)\n"))
-        text = self.apply(ok=False, FUSION_SESSION='0')
+        text = self.apply(ok=False, FUSION_SESSION='off')
         self.assertIn('cannot execute mock apply', text)
         self.assertNotIn('lock retained', text)
         (self.root/'provider').chmod(0o755)
@@ -572,14 +638,14 @@ class Session(unittest.TestCase):
         seen.append(self.cli('show', 'dev'))
         self.cli('destroy', 'dev', '--auto-apply')
         transports = {entry[0] for entry in self.ops()}
-        self.assertEqual(transports, {'session' if session == '1' else 'argv'})
+        self.assertEqual(transports, {'session' if session == 'auto' else 'argv'})
         seen.append([entry[1:] for entry in self.ops()])
         seen.append([line.split()[1:] for line in self.lines('effects')])
         seen.append(sorted(path.name for path in self.root.glob('object-*')))
         return seen
 
     def test_matches_argv(self):
-        self.assertEqual(self.lifecycle('1'), self.lifecycle('0'))
+        self.assertEqual(self.lifecycle('auto'), self.lifecycle('off'))
 
 
 if __name__ == '__main__':

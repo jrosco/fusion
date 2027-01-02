@@ -4,11 +4,6 @@ namespace fusion_protocol
 // parse_session_frame, session_frame, session_reply, session_refusal,
 // validate_session_op. No I/O, no provider invocation.
 
-priv fn make_import_args(id: str) -> str {
-    let req = ImportRequest { id: id.clone() }
-    std.json.encode(req)
-}
-
 priv fn make_session_json(id: str, op: str, args: str) -> str {
     let out = "{\"request_id\":\""
     out.push(id)

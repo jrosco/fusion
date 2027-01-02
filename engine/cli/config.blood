@@ -51,6 +51,9 @@ priv fn find_profile(config: Config, name: str) -> Profile fails { Error } {
 priv struct Config {
     state_retention: u64 = 10,
     provider_timeout_ms: u64 = 120000,
+    provider_session_mode: str = "off",
+    provider_session_recycle_after: u64 = 100,
+    provider_session_idle_timeout_ms: u64 = 30000,
     backend: str = "file",
     @std.Json(raw)
     backends: str = "{}",
@@ -67,6 +70,13 @@ priv fn read_engine_config() -> Config needs { std.sys.Fs } fails { Error } {
     let _ = find_profile(config, config.backend)?
     if config.provider_timeout_ms == 0 || config.provider_timeout_ms > 3600000 {
         fail Error { kind: .Validation, message: "provider_timeout_ms must be 1..3600000" }
+    }
+    let _ = session_mode(config.provider_session_mode, "provider_session_mode")?
+    if config.provider_session_recycle_after == 0 || config.provider_session_recycle_after > 1000000 {
+        fail Error { kind: .Validation, message: "provider_session_recycle_after must be 1..1000000" }
+    }
+    if config.provider_session_idle_timeout_ms == 0 || config.provider_session_idle_timeout_ms > 3600000 {
+        fail Error { kind: .Validation, message: "provider_session_idle_timeout_ms must be 1..3600000" }
     }
     if config.state_retention == 0 { fail Error { kind: .Validation, message: "state_retention must be positive" } }
     config

@@ -59,18 +59,31 @@ priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) 
     identity
 }
 
-// Argv is the default transport. With sessions enabled, providers advertising
-// session-v1 use a session instead. The choice is made before dispatch and never
+// Argv is the default transport. In auto mode, providers advertising session-v1
+// use a session instead; required mode rejects the others. The choice is made before dispatch and never
 // revisited: a failed session request is not replayed over argv.
-priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiated>>>, pool: Shared<Mutex<SessionPool>>, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn run_provider(path: str, override: Option<str>, cache: Shared<Mutex<Vec<Negotiated>>>, pool: Shared<Mutex<SessionPool>>, resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
     let identity = same_binary(cache, plugin)?
-    if call is .Metadata { return capabilities(cache, plugin)? }
+    let mode = match override {
+        .Some(text) => session_mode(text, "FUSION_SESSION")?,
+        .None => session_mode(read_engine_config()?.provider_session_mode, "provider_session_mode")?,
+    }
+    if call is .Metadata || mode != .Off {
+        let info = capabilities(cache, plugin)?
+        let available = fusion_protocol.supports(info, "session-v1")
+        // Planning asks every provider for metadata, so this fails before any change.
+        if mode == .Required && !available {
+            fail Error { kind: .Provider, message: "provider $provider does not support session-v1, which the session mode requires" }
+        }
+        if call is .Metadata { return info }
+        if !available { mode = .Off }
+    }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke_session(pool, plugin, identity, call)? }
+    if mode != .Off { return invoke_session(pool, plugin, identity, call)? }
     invoke(plugin, call)?
 }
 

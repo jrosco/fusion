@@ -111,6 +111,31 @@ concurrent provider calls, including reads and plans. The default is 1.
 Independent operations may complete out of order. A failed wave stops the next
 one, not its already running peers. See [execution and recovery](STATE.md).
 
+### Provider sessions (experimental)
+
+By default Fusion starts a provider process for every call. Providers that
+advertise `session-v1` can instead serve a whole command from a few processes.
+Enable it in `fusion.json`:
+
+```json
+{"provider_session_mode":"auto"}
+```
+
+| Mode | Provider without `session-v1` | Provider with `session-v1` |
+|---|---|---|
+| `off` (default) | One process per call | One process per call |
+| `auto` | One process per call | Session |
+| `required` | Fails before any change | Session |
+
+`FUSION_SESSION=off|auto|required` overrides the mode for one command. To roll
+back, set the mode to `off`; state and provider installations do not change. If a
+command reported an uncertain write, follow [recovery](STATE.md) first. Changing
+the mode does not resolve it.
+
+Two optional limits replace provider processes between requests:
+`provider_session_recycle_after` (requests, default 100) and
+`provider_session_idle_timeout_ms` (default 30000).
+
 ### Protect resources and read another stack’s outputs
 
 These fields belong to the **engine manifest**, not a provider’s typed resource.
