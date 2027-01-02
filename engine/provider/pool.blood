@@ -134,7 +134,7 @@ priv fn is_quiet(mut child: std.sys.IoChild) -> bool {
     }
 }
 
-priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move child: std.sys.IoChild) needs { std.sys.Process } {
+priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move child: std.sys.IoChild) {
     let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move child }
     pool.with_mutex { mut state =>
         state.busy -= 1

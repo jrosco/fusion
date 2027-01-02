@@ -368,7 +368,7 @@ See [the offline provider fixture](tests/provider_v2.py) and its
 fusion config validate <config-bin>
 fusion plugin test <path>
 fusion plugin schema <name>
-fusion plan [stack] [config-bin] [--json] [--out FILE]
+fusion plan [stack] [config-bin] [--json] [--out FILE] [--parallelism N]
 fusion plan show FILE [--json]
 fusion apply [stack] [config-bin] [--plan FILE] [--parallelism N]
     [--auto-apply] [--auto-import] [--allow-replace] [--allow-unprotect]
