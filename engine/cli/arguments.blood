@@ -266,23 +266,36 @@ priv fn backend_usage() -> str {
     u
 }
 
+priv fn plan_usage() -> str {
+    let u = "fusion plan — planning commands\n\n"
+    u.push("usage:\n")
+    u.push("  fusion plan <stack> [config-bin] [--out FILE] [--json]\n")
+    u.push("  fusion plan show <file> [--json]\n")
+    u
+}
+
+priv fn state_usage() -> str {
+    let u = "fusion state — state management commands\n\n"
+    u.push("usage:\n")
+    u.push("  fusion state version <stack>\n")
+    u.push("  fusion state migrate <stack> [--dry-run]\n")
+    u
+}
+
 priv fn usage() -> str {
     let u = "fusion — a shareable infra engine (providers are installed plugins)\n\n"
     u.push("usage:\n")
     u.push("  fusion config validate <config-bin>    check manifests without state or providers\n")
-    u.push("  fusion cli-scaffold [-n N] [WORDS...]   derived stdlib parser scaffold (wiring demo)\n")
     u.push("  fusion plugin <subcommand>             plugin commands (run: fusion plugin --help)\n")
     u.push("  fusion backend <subcommand>            backend commands (run: fusion backend --help)\n")
+    u.push("  fusion plan <subcommand>               planning commands (run: fusion plan --help)\n")
+    u.push("  fusion state <subcommand>              state commands (run: fusion state --help)\n")
     u.push("  fusion init <backend>                  configure state backend (file, git or profile); writes fusion.json\n")
-    u.push("  fusion plan show <file> [--json]       inspect a saved plan without provider calls\n")
-    u.push("  fusion plan <stack> [config-bin]       render config, diff vs state, check drift\n")
     u.push("  fusion apply <stack> [config-bin]      reconcile the cloud to config, checkpoint state\n")
     u.push("  fusion destroy <stack>                 tear down every resource in that stack\n")
     u.push("  fusion import <stack> <provider> <id>   record an existing v2 resource [--auto-import]\n")
     u.push("  fusion refresh <stack>                 checkpoint observed v2 state [--auto-apply]\n")
     u.push("  fusion outputs <stack>                 print recorded public provider outputs\n")
-    u.push("  fusion state version <stack>           inspect the current snapshot schema\n")
-    u.push("  fusion state migrate <stack> [--dry-run]  upgrade schema 2 to 3 without providers\n")
     u.push("  fusion show <stack> [hash]             show state + history; with a hash, diff vs HEAD\n")
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
     u.push("\nflags:\n")
@@ -308,22 +321,20 @@ priv fn dispatch() -> u8 needs { std.tasks.Tasks, std.sys.Clock, Client, std.sys
             std.sys.Stdio.write_out(usage())?
             return 0
         }
-        if raw.len() > 0 && raw[0] == "cli-scaffold" {
-            let words = if raw.len() > 1 { raw.slice(1, raw.len()) } else { [] }
-            let parsed = parse_scaffold(words) catch { u => return cli.report(u) }
-            std.sys.Stdio.write_out("count=${parsed.count}\n")?
-            std.sys.Stdio.write_out("values=${parsed.values.len()}\n")?
-            for value in parsed.values {
-                std.sys.Stdio.write_out("- $value\n")?
-            }
-            return 0
-        }
         if raw.len() > 0 && raw[0] == "plugin" && (raw.len() == 1 || raw[1] == "--help" || raw[1] == "-h" || raw[1] == "help") {
             std.sys.Stdio.write_out(plugin_usage())?
             return if raw.len() == 1 { 1 } else { 0 }
         }
         if raw.len() > 0 && raw[0] == "backend" && (raw.len() == 1 || raw[1] == "--help" || raw[1] == "-h" || raw[1] == "help") {
             std.sys.Stdio.write_out(backend_usage())?
+            return if raw.len() == 1 { 1 } else { 0 }
+        }
+        if raw.len() > 0 && raw[0] == "plan" && raw.len() > 1 && (raw[1] == "--help" || raw[1] == "-h" || raw[1] == "help") {
+            std.sys.Stdio.write_out(plan_usage())?
+            return 0
+        }
+        if raw.len() > 0 && raw[0] == "state" && (raw.len() == 1 || raw[1] == "--help" || raw[1] == "-h" || raw[1] == "help") {
+            std.sys.Stdio.write_out(state_usage())?
             return if raw.len() == 1 { 1 } else { 0 }
         }
         if first_pass_candidate(raw) {
