@@ -18,12 +18,12 @@ priv enum Goal {
     Rollback { hash: Option<str> },
 }
 
-priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], options: Options, path: str) -> str needs { Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn plan_run(backend: StateBackend, stack_name: str, desired: [Resource], options: Options, path: str) -> str needs { std.tasks.Tasks, Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     backend_pull(backend, stack_name)?
     let base = read_head(backend, stack_name)?
     let current = order_resources(read_state(backend, stack_name)?)?
     let resolved = resolve_resources(backend, stack_name, desired)?
-    let plan = prepare(resolved, current)?
+    let plan = prepare(resolved, current, options.parallelism)?
     if options.plan_file is .Some(file) {
         let context = PlanContext { backend: backend.clone(), stack: stack_name.clone(), base, path: path.clone() }
         let saved = bind_plan(context, plan, resolved, current, std.sys.Clock.wall().ns)?
@@ -82,7 +82,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
             order_resources(snap.stack)?
         },
     }
-    let plan = prepare(desired, current)?
+    let plan = prepare(desired, current, approval.parallelism)?
     if goal is .Apply { saved: .Some(saved), path, .. } {
         let context = PlanContext { backend: backend.clone(), stack: stack.clone(), base: base.clone(), path: path.clone() }
         verify_plan(saved, context, plan, desired, current)?
@@ -107,7 +107,7 @@ priv fn reconcile_locked(backend: StateBackend, stack: str, goal: Goal, approval
     // Interactive approval may take minutes. Validate live inputs again if we waited.
     if goal is .Apply { saved: .Some(saved), path, .. } && (!approval.auto_apply || (plan.importing && !approval.auto_import)) {
         let context = PlanContext { backend: backend.clone(), stack: stack.clone(), base: base.clone(), path: path.clone() }
-        verify_plan(saved, context, prepare(desired, current)?, desired, current)?
+        verify_plan(saved, context, prepare(desired, current, approval.parallelism)?, desired, current)?
     }
     verify_sources(backend, stack, desired)?
     if backend is .External(store) { preflight(store, stack, lock, desired, base)? }

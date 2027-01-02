@@ -34,6 +34,8 @@ def handle(operation, args):
     name = config['id'] if operation == 'import' else config['Item']['name']
     log('ops', f'{transport} {os.getpid()} {operation} {name}')
     time.sleep(float(os.getenv('IO_DELAY', '0')))
+    if os.getenv('SLOW_NAME') == name:
+        time.sleep(0.3)
     path = root/('object-' + name)
     faulty = operation == fault_op and fault_name in ('', name)
     if faulty and mode == 'refuse':
@@ -72,6 +74,7 @@ def send(text):
 
 
 def serve():
+    log('serves', str(os.getpid()))
     if mode == 'noserve':
         sys.exit(3)
     if mode == 'banner':

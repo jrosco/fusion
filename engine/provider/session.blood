@@ -20,13 +20,13 @@ priv fn session_once(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, iden
     // From the first write the provider may act, so every failure is uncertain.
     let response = session_reply(mut child, line, request_id, settings.provider_timeout_ms) catch {
         Error { message, .. } => {
-            child.abort()
+            discard(pool, move child)
             fail protocol_failure(call, move "$name $operation $message")
         },
     }
     check_response(plugin, call, response) catch {
         failure => {
-            child.abort()
+            discard(pool, move child)
             fail failure
         },
     }

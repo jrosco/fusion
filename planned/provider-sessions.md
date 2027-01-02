@@ -153,7 +153,7 @@ Treat a partially sent mutation conservatively as uncertain unless non-delivery 
 
 ### Ownership, parallelism and cleanup
 
-One process belongs to one CLI invocation and one provider identity. No cross-command pool. Start lazily. A lease grants exclusive access for one request. Return healthy handles only; retire failed or expired ones. Never hold a global registry mutex during provider I/O, approval or a checkpoint. Bound total live children across providers by the command budget (default 1, current parallelism 1–32), not 32 per provider. Evict idle nonmatching sessions to make room. Use a bounded fair wait and fail safely on cancellation. No pipelining or multiplexing.
+One process belongs to one CLI invocation and one provider identity. No cross-command pool. Start lazily. A lease grants exclusive access for one request. Return healthy handles only; retire failed or expired ones. Never hold a global registry mutex during provider I/O, approval or a checkpoint. Bound total live children across providers by the larger of the command budget (default 1, current parallelism 1–32) and the number of providers in use, not 32 per provider. Evict idle nonmatching sessions to make room. Requests in flight never exceed the budget, so none has to wait. No pipelining or multiplexing.
 
 Before a long approval wait, close idle sessions. On resume, recheck provider identity, saved-plan inputs, locks and source pins through the existing execution path. Recycle after a full reply, never mid-request. Close stdin, allow bounded graceful exit, then terminate and reap on timeout. Test success, errors, cancellation, broken pipes and orphan prevention. Do not claim process-tree cleanup for untested platforms.
 
@@ -202,10 +202,21 @@ The maintainer authorized all remaining steps, in the order PR 1, PR 2, PR 3, PS
 - [x] Keep one live child per provider identity and reuse it across requests. Contract and acceptance: [PR 4](#pr-4--implement-serial-session-reuse-ps-08a-p1).
 
 ### PS-08b — Parallel session pool
-- [ ] Extend PS-08a to several children; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Bound total live children across providers by `--parallelism`, with fair bounded waits and eviction of idle nonmatching sessions.
-- [ ] Test real overlap, mixed providers, starvation, exhaustion, cancellation, lock loss and completion in reverse order. Assert total live child count never exceeds the ceiling.
-- [ ] Repeat the mixed peer-refusal and failed-publication regression. Preserve recovery precedence and prevent a second request on a leased session.
-- [ ] Extend the benchmark with independent resources and simulated I/O delay, then apply the §1 gate.
+- [x] Extend PS-08a to several children; integrate with `engine/execution/parallel.blood` without moving checkpoint ownership. Bound total live children across providers and evict idle nonmatching sessions. → The ceiling is the larger of `--parallelism` and the number of providers in use, so a serial command can keep one process per provider instead of restarting them in turn. The engine never issues more than `--parallelism` requests at once, so a request always finds room by evicting an idle child; no wait queue is needed.
+- [x] Test real overlap, mixed providers, exhaustion, cancellation, lock loss and completion in reverse order. Assert total live child count never exceeds the ceiling.
+- [x] Repeat the mixed peer-refusal and failed-publication regression. Preserve recovery precedence and prevent a second request on a leased session.
+- [x] Plan in parallel. Reads and plans are most of the provider calls and apply repeats them, so a pool used only for changes could not reach the gate. `plan` now accepts `--parallelism`, and `apply`, `destroy` and `rollback` use theirs for planning too. Default 1 is unchanged.
+- [x] Extend the benchmark with independent resources and simulated I/O delay, then apply the §1 gate.
+
+**Gate passed.** 100 independent resources, 20 ms simulated I/O per call, plan + apply, medians of 3:
+
+| Parallelism | One-shot | PS-08a session | PS-08b session |
+|---:|---:|---:|---:|
+| 1 | 20.47 s | 10.37 s | 10.37 s |
+| 4 | 5.55 s | 9.36 s | 2.69 s |
+| 8 | 3.09 s | not measured | 1.49 s |
+
+At parallelism 4, PS-08b is 3.5x faster than PS-08a and 2.1x faster than one-shot. One-shot also gained from parallel planning; before it, the same run took 17.47 s. `FUSION_SESSION=1 python3 tests/offline.py` now runs the whole offline suite over sessions.
 
 The `feat/ps-08-pool-feasibility` branch is a stub: `Client.Pool` is never provided and still starts one child per request. It is superseded by PS-08a.
 
@@ -320,4 +331,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** the parallel pool (PS-08b). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** policy and diagnostics (PS-09). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.

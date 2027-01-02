@@ -9,14 +9,21 @@ priv struct PooledChild {
     child: std.sys.IoChild,
 }
 
+// The engine never has more than --parallelism requests in flight, so `peak` is
+// at most that. Live children stay within the larger of `peak` and the number of
+// providers in use, which lets a serial command keep one per provider. A request
+// therefore always finds room by evicting an idle child and never has to wait.
 priv struct SessionPool {
     idle: Vec<PooledChild>,
-    issued: u64,
+    busy: u64 = 0,
+    peak: u64 = 0,
+    providers: Vec<str> = [],
+    issued: u64 = 0,
 }
 
 priv fn new_pool() -> Shared<Mutex<SessionPool>> {
     let idle: Vec<PooledChild> = []
-    Shared.new_mutex(SessionPool { idle: move idle, issued: 0 })
+    Shared.new_mutex(SessionPool { idle: move idle })
 }
 
 // Request IDs are unique for the command, including retries.
@@ -38,11 +45,55 @@ priv fn take_idle(mut state: SessionPool, provider: str, identity: str) -> Optio
     .None
 }
 
+// Reserve a place for one request. Returns a matching idle child if there is
+// one, otherwise any idle child that must go to make room for a new one.
+priv struct Reservation {
+    matching: Option<PooledChild>,
+    evicted: Option<PooledChild>,
+}
+
+priv fn reserve(mut state: SessionPool, provider: str, identity: str) -> Reservation {
+    state.busy += 1
+    if state.busy > state.peak { state.peak = state.busy }
+    let known = false
+    for name in state.providers { if name == provider { known = true } }
+    if !known { state.providers.push(provider.clone()) }
+    let matching = take_idle(mut state, provider, identity)
+    if matching is .Some { return Reservation { matching: move matching, evicted: .None } }
+    let limit = if state.peak > state.providers.len() { state.peak } else { state.providers.len() }
+    let evicted: Option<PooledChild> = if state.busy + state.idle.len() > limit { evict(mut state) } else { .None }
+    Reservation { matching: move matching, evicted: move evicted }
+}
+
+// Prefer the provider with the most idle children, so each keeps one if possible.
+priv fn evict(mut state: SessionPool) -> Option<PooledChild> {
+    let chosen: u64 = 0
+    let most: u64 = 0
+    for index in 0..state.idle.len() {
+        let count: u64 = 0
+        for other in state.idle { if other.provider == state.idle[index].provider { count += 1 } }
+        if count > most {
+            most = count
+            chosen = index
+        }
+    }
+    let entry = state.idle.swap_remove(chosen) catch { std.NotFound => return .None }
+    .Some(move entry)
+}
+
 // Reuse an idle child or start one. Nothing has been sent yet, so replacing a
 // child that died or spoke out of turn while idle cannot repeat an operation.
+// Every successful checkout must end in checkin or discard.
 priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
-    let found = pool.with_mutex { mut state => take_idle(mut state, plugin.name, identity) }
-    match move found {
+    let Reservation { matching, evicted } = pool.with_mutex { mut state => reserve(mut state, plugin.name, identity) }
+    match move evicted {
+        .Some(entry) => {
+            let PooledChild { child, .. } = move entry
+            retire(move child)
+        },
+        .None => (),
+    }
+    match move matching {
         .Some(entry) => {
             let PooledChild { child, .. } = move entry
             if is_quiet(mut child) { return child }
@@ -58,8 +109,17 @@ priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity
     std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch {
-        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot start ${plugin.name} session: $kind" },
+        std.sys.IoError { kind, .. } => {
+            pool.with_mutex { mut state => state.busy -= 1 }
+            fail Error { kind: .Provider, message: "cannot start ${plugin.name} session: $kind" }
+        },
     }
+}
+
+// A child whose reply was missing or invalid cannot be trusted again.
+priv fn discard(pool: Shared<Mutex<SessionPool>>, move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.abort()
+    pool.with_mutex { mut state => state.busy -= 1 }
 }
 
 // An idle child must be running with nothing to say.
@@ -74,21 +134,11 @@ priv fn is_quiet(mut child: std.sys.IoChild) -> bool {
     }
 }
 
-// Keep one idle child per provider. Parallel requests may start more; those
-// retire here when they finish.
-priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move healthy: std.sys.IoChild) needs { std.sys.Process } {
-    let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move healthy }
-    let extra: Option<PooledChild> = pool.with_mutex { mut state =>
-        let spare = take_idle(mut state, plugin.name, identity)
+priv fn checkin(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, move child: std.sys.IoChild) needs { std.sys.Process } {
+    let entry = PooledChild { provider: plugin.name.clone(), identity: identity.clone(), child: move child }
+    pool.with_mutex { mut state =>
+        state.busy -= 1
         state.idle.push(move entry)
-        move spare
-    }
-    match move extra {
-        .Some(old) => {
-            let PooledChild { child, .. } = move old
-            retire(move child)
-        },
-        .None => (),
     }
 }
 

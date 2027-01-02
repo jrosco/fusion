@@ -45,6 +45,8 @@ priv enum FirstPassCmd {
         out: Option<str>,
         @cli.Command(help: "Emit JSON plan report")
         json: bool,
+        @cli.Command(last_wins: true, value_name: "N", help: "Parallel operations per batch (1-32)")
+        parallelism: Option<u64>,
     },
     @cli.Command(help: "Reconcile cloud resources to match config")
     Apply {
@@ -106,7 +108,7 @@ priv fn dispatch_first_pass(parsed: FirstPassCli) -> u8 needs { std.tasks.Tasks,
     }
 
     match parsed.cmd {
-        .Plan { stack_or_path, config_bin, out, json } => {
+        .Plan { stack_or_path, config_bin, out, json, parallelism } => {
             let path = match stack_or_path {
                 .Some(value) => if value.contains("/") { value.clone() } else { (config_bin ?? "./config").clone() },
                 .None => (config_bin ?? "./config").clone(),
@@ -124,7 +126,7 @@ priv fn dispatch_first_pass(parsed: FirstPassCli) -> u8 needs { std.tasks.Tasks,
                 unprotect: false,
                 json,
                 plan_file: out.clone(),
-                parallelism: 1,
+                parallelism: parse_parallelism(parallelism)?,
             }
             std.sys.Stdio.write_out(plan_run(backend, name, desired, options, path)?)?
             0
@@ -271,7 +273,7 @@ priv fn backend_usage() -> str {
 priv fn plan_usage() -> str {
     let u = "fusion plan — planning commands\n\n"
     u.push("usage:\n")
-    u.push("  fusion plan <stack> [config-bin] [--out FILE] [--json]\n")
+    u.push("  fusion plan <stack> [config-bin] [--out FILE] [--json] [--parallelism N]\n")
     u.push("  fusion plan show <file> [--json]\n")
     u
 }
@@ -305,7 +307,7 @@ priv fn usage() -> str {
     u.push("  fusion rollback <stack> [hash]          roll back to a snapshot, reconcile the cloud\n")
     u.push("\nflags:\n")
     u.push("  --auto-apply       run apply/destroy/rollback without confirming\n")
-    u.push("  --parallelism N    independent operations per batch (1–32; default 1)\n")
+    u.push("  --parallelism N    concurrent provider calls: reads, plans and independent changes (1–32; default 1)\n")
     u.push("  --out FILE         save a local plan (plan only; expires after 24h)\n")
     u.push("  --plan FILE        require this exact plan during apply\n")
     u.push("  --json             emit a versioned plan report without resource values\n")
