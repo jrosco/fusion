@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import tempfile
+import threading
 import time
 import unittest
 
@@ -29,7 +30,7 @@ def resource(name, *deps, size=1):
 def running(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -81,7 +82,8 @@ class Session(unittest.TestCase):
 
     def alive(self):
         """Provider processes that outlived the command."""
-        return [pid for pid in set(self.pids()) if running(pid)]
+        started = {int(line) for line in self.lines('serves')}
+        return [pid for pid in started | set(self.pids()) if running(pid)]
 
     def apply(self, *args, **kw):
         return self.cli('apply', 'dev', '--auto-apply', *args, **kw)
@@ -285,6 +287,141 @@ class Session(unittest.TestCase):
         applied = {line.split()[1] for line in self.lines('ops') if ' apply ' in line}
         self.assertGreaterEqual(len(applied), 4)
         self.assertEqual(len(self.lines('effects')), 8)
+
+    def most_live(self, *args, **env):
+        """Run a command and return its highest count of live provider sessions."""
+        before, counts, done = len(self.lines('serves')), [0], threading.Event()
+
+        def watch():
+            while not done.wait(0.002):
+                counts.append(sum(running(int(pid)) for pid in self.lines('serves')[before:] if pid))
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            self.cli(*args, **env)
+        finally:
+            done.set()
+            watcher.join()
+        return max(counts), len(self.lines('serves')) - before
+
+    def test_pool_reuses_processes_within_the_ceiling(self):
+        self.desired(*[resource(f'r{i}') for i in range(16)])
+        for command in (('plan', 'dev'), ('apply', 'dev', '--auto-apply'), ('destroy', 'dev', '--auto-apply')):
+            with self.subTest(command=command[0]):
+                live, started = self.most_live(*command, '--parallelism', '4', IO_DELAY='0.02')
+                self.assertEqual((live, started), (4, 4))
+        self.assertEqual(len(self.lines('effects')), 32)
+
+    def test_ceiling_covers_all_providers(self):
+        for name in ('second', 'third'):
+            self.script(name, (self.root/'provider').read_text())
+            self.cli('plugin', 'install', name, self.root/name)
+        # Blocks of one provider, so each block wants children the last one left idle.
+        names = ['mock'] * 6 + ['second'] * 6 + ['third'] * 6
+        self.desired(*[dict(resource(f'r{i}'), provider=name) for i, name in enumerate(names)])
+        live, _ = self.most_live('apply', 'dev', '--auto-apply', '--parallelism', '4', IO_DELAY='0.02')
+        self.assertEqual(live, 4)
+        self.assertEqual(len(self.lines('effects')), 18)
+        live, started = self.most_live('plan', 'dev')
+        self.assertEqual((live, started), (3, 3))
+
+    def test_parallel_plan_matches_serial(self):
+        items = [resource(f'r{i}', *([f'r{i - 1}'] if i % 3 else [])) for i in range(12)]
+        self.desired(*items)
+        for session in '01':
+            with self.subTest(session=session):
+                wide = self.cli('plan', 'dev', '--parallelism', '4', SLOW_NAME='r0', FUSION_SESSION=session)
+                self.assertEqual(wide, self.cli('plan', 'dev', FUSION_SESSION=session))
+        self.apply('--parallelism', '4')
+        names = [line.split()[2] for line in self.lines('effects')]
+        for i in range(12):
+            if i % 3:
+                self.assertLess(names.index(f'r{i - 1}'), names.index(f'r{i}'))
+
+    def test_peers_finish_in_any_order(self):
+        self.desired(*[resource(f'r{i}') for i in range(4)])
+        self.apply('--parallelism', '4', SLOW_NAME='r0')
+        self.assertEqual(self.lines('effects')[-1], 'session apply r0')
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_failed_read_stops_a_parallel_plan(self):
+        self.desired(*[resource(f'r{i}') for i in range(30)])
+        text = self.cli('plan', 'dev', '--parallelism', '4', ok=False, IO_DELAY='0.01',
+                        MODE='refuse', FAULT_OP='read', FAULT_NAME='r2')
+        self.assertIn('[Denied] not allowed', text)
+        self.assertLess(len(self.ops()), 20)
+
+    def test_uncertain_write_outranks_a_refusal(self):
+        # r0 is refused while its peer's reply is lost: recovery must win.
+        self.desired(resource('a'), resource('b'), resource('c', 'a', 'b'))
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if faulty and mode == 'refuse':",
+                                               "    if operation == 'apply' and name == 'b':\n"
+                                               "        return refusal('Denied', 'peer refused')\n"
+                                               "    if faulty and mode == 'refuse':"))
+        text = self.apply('--parallelism', '2', ok=False, MODE='crash', FAULT_NAME='a', IO_DELAY='0.02')
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assert_locked(text)
+
+    def test_slow_exits_share_one_second(self):
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        begin = time.monotonic()
+        self.cli('plan', 'dev', '--parallelism', '4', MODE='linger', IO_DELAY='0.02')
+        self.assertEqual(len(self.lines('serves')), 4)
+        self.assertLess(time.monotonic() - begin, 2.5)
+
+    def test_late_output_discards_the_process(self):
+        # The write has been acknowledged, so output after it changes nothing.
+        self.apply(MODE='chatty')
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_late_output_to_an_idle_process(self):
+        # mock speaks out of turn while second is working, then is needed again.
+        self.script('second', (self.root/'provider').read_text())
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.desired(resource('a'), dict(resource('b'), provider='second'), resource('c'))
+        _, started = self.most_live('plan', 'dev', IO_DELAY='0.1', MODE='late', FAULT_OP='plan', FAULT_NAME='a')
+        self.assertEqual(started, 3)
+        self.assertEqual(len(self.ops()), 6)
+
+    def test_binary_replaced_during_eviction(self):
+        source = (self.root/'provider').read_text()
+        self.script('second', source)
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.script('replacement', source.replace("def serve():\n", "def serve():\n    log('swapped', 'x')\n"))
+        # An evicted mock process replaces the next provider's binary as it exits.
+        self.script('provider', source.replace("    if mode == 'linger':", "    if (root/'replacement').exists():\n"
+                                               "        os.replace(root/'replacement', root/'second')\n"
+                                               "    if mode == 'linger':"))
+        self.desired(*[dict(resource(f'r{i}'), provider=('mock', 'second')[i // 2]) for i in range(4)])
+        text = self.apply('--parallelism', '2', ok=False, IO_DELAY='0.05')
+        self.assertIn('second changed during this command', text)
+        self.assertEqual((self.lines('swapped'), self.lines('effects')), ([], []))
+
+    def test_failed_handshake_is_not_repeated(self):
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if sys.argv[1] == 'metadata':\n",
+                                               "    if sys.argv[1] == 'metadata':\n        sys.exit(1)\n"))
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        before = self.starts('metadata')
+        self.cli('plan', 'dev', '--parallelism', '8', ok=False)
+        self.assertEqual(self.starts('metadata') - before, 1)
+
+    def test_processes_close_before_state_prompts(self):
+        self.apply()
+        (self.root/'object-a').write_text(json.dumps({'Item': dict(name='a', data='drift')}))
+        (self.root/'object-b').write_text(json.dumps({'Item': dict(name='b', data='b')}))
+        for args, operation in ((('refresh', 'dev'), 'read'), (('import', 'dev', 'mock', 'b'), 'import')):
+            with self.subTest(command=args[0]):
+                before = len(self.ops(operation))
+                p = self.start(*args)
+                wait_until(lambda: len(self.ops(operation)) > before)
+                wait_until(lambda: not self.alive())
+                self.assertIsNone(p.poll())
+                out, _ = p.communicate('y\n', timeout=20)
+                self.assertEqual(p.returncode, 0, out)
 
     def start(self, *args, **env):
         p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,

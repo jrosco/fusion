@@ -64,6 +64,7 @@ blood lint --dead --entry fusion_engine.main --entry fusion.run --entry fusion.s
 python3 tests/backend_transport.py
 python3 tests/backend_sdk.py
 python3 tests/provider_session.py
+FUSION_SESSION=1 python3 tests/offline.py
 ```
 
 The offline suite builds `fusion_engine.main` in a temporary directory and uses mock

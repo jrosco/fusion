@@ -7,6 +7,17 @@ import sys
 import time
 
 root = Path(os.environ['CLOUD'])
+if sys.argv[1:] == ['v2', 'serve']:
+    # Run each request as a one-shot call, so both transports behave identically.
+    import subprocess
+    for line in sys.stdin:
+        frame = json.loads(line)
+        done = subprocess.run([sys.executable, __file__, 'v2', frame['op'], *frame['args']],
+                              stdout=subprocess.PIPE, text=True)
+        if done.returncode:
+            sys.exit(1)
+        print('{"request_id":%s,"response":%s}' % (json.dumps(frame['request_id']), done.stdout.strip()), flush=True)
+    sys.exit(0)
 if sys.argv[1] != 'metadata':
     assert sys.argv.pop(1) == 'v2'
 operation = sys.argv[1]
@@ -30,6 +41,8 @@ if operation == 'metadata':
     if os.getenv('VERSION') == '1':
         reply(protocol=1, capabilities=['exists','apply','destroy'])
     caps = ['read', 'plan', 'apply', 'destroy', 'import']
+    if os.getenv('FUSION_SESSION') == '1':
+        caps.append('session-v1')
     if os.getenv('OMIT'):
         caps.remove(os.environ['OMIT'])
     reply(protocol=int(os.getenv('VERSION', '2')), capabilities=caps)

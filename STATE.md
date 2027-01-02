@@ -341,7 +341,8 @@ transaction: changes during a provider call are still possible. Plan again if
 another stack changes. Consumers do not prevent destruction of producers.
 
 `--parallelism N` limits concurrency, not operation order in logs. The default
-is serial. The executor groups adjacent independent operations of equal graph
+is serial. Reads and plans run concurrently regardless of dependencies, since they
+change nothing. For changes, the executor groups adjacent independent operations of equal graph
 depth, including unchanged nodes in depth calculation. Creation and deletion
 use separate graphs. Replacement, refresh-only steps and retention are barriers.
 A single writer serializes checkpoint publication. A failed provider stops later

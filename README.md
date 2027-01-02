@@ -106,7 +106,8 @@ under the lock and refuses a mismatch. It does not run commands from the plan fi
 Plans expire after 24 hours and cannot be overwritten. Create a new plan rather
 than editing one. `--plan` does not skip import, replacement or apply confirmation.
 
-`--parallelism` accepts 1–32 for apply, rollback and destroy. The default is 1.
+`--parallelism` accepts 1–32 for plan, apply, rollback and destroy. It limits
+concurrent provider calls, including reads and plans. The default is 1.
 Independent operations may complete out of order. A failed wave stops the next
 one, not its already running peers. See [execution and recovery](STATE.md).
 

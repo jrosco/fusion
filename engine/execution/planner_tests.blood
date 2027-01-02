@@ -11,9 +11,9 @@ priv layer Client.Missing: Client {
 }
 
 test "drift is planned without process access or stale previous configuration" {
-    provide { Client.Missing } {
+    provide { std.tasks.PoolTasks, Client.Missing } {
         let r = Resource { id: "one", provider: "stub", config: "{}" }
-        let p = prepare([r.clone()], [r])?
+        let p = prepare([r.clone()], [r], 1)?
         assert p.steps.len() == 1
         assert p.steps[0].action is .Apply { previous: .None }
     }

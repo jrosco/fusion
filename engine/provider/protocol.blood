@@ -99,8 +99,7 @@ priv fn invoke(plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_pro
     accepted(plugin, call, response)?
 }
 
-priv fn invoke_session(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
-    let identity = binary_identity(plugin.bin)?
+priv fn invoke_session(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str, call: fusion_protocol.Request) -> fusion_protocol.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let response = with_retries(call) { => session_once(pool, plugin, identity, call)? }?
     accepted(plugin, call, response)?
 }

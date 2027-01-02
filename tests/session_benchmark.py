@@ -49,7 +49,7 @@ def sample(binary, count, shape, session, parallelism, delay_ms):
         run('plugin', 'install', 'mock', str(root/'provider'))
         (root/'starts').unlink()
         before = usage.getrusage(usage.RUSAGE_CHILDREN)
-        plan = run('plan', 'dev')
+        plan = run('plan', 'dev', '--parallelism', str(parallelism))
         apply = run('apply', 'dev', '--auto-apply', '--parallelism', str(parallelism))
         after = usage.getrusage(usage.RUSAGE_CHILDREN)
         effects = (root/'effects').read_text().splitlines()

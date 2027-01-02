@@ -1,4 +1,7 @@
-"""Run with python3 tests/offline.py on Linux. No cloud or network required."""
+"""Run with python3 tests/offline.py on Linux. No cloud or network required.
+
+Set FUSION_SESSION=1 to run every case over provider sessions instead of argv.
+"""
 import json
 import os
 from pathlib import Path
@@ -26,7 +29,8 @@ class Engine(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(PATH='/usr/bin:/bin', HOME=tmp.name, CLOUD=tmp.name,
-                        GIT_CONFIG_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='file')
+                        GIT_CONFIG_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='file',
+                        FUSION_SESSION=os.getenv('FUSION_SESSION', '0'))
         self.script('config', '#!/bin/sh\ncat desired\n')
         self.script('provider', Path(__file__).with_name('provider_v2.py').read_text())
         self.cli('plugin', 'install', 'mock', self.root/'provider')

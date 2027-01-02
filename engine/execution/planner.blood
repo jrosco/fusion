@@ -28,24 +28,59 @@ priv fn removes_guard(old: Resource, desired: Resource) -> bool {
         (old.lifecycle.retain_on_delete && !desired.lifecycle.retain_on_delete)
 }
 
+priv fn observe_one(r: Resource, current: [Resource]) -> ExecutionPlan needs { Client } fails { Error } {
+    let tracked = find_by_id(current, r.id)
+    let _ = metadata(tracked ?? r.clone())?
+    plan_observed(r, tracked)?
+}
+
+// Read and plan each resource. These calls change nothing and do not depend on
+// each other, so dependencies between resources do not limit the width. After a
+// failure no new calls start, and the first failure in config order is reported.
+priv fn observe_all(desired: [Resource], current: [Resource], width: u64) -> Vec<ExecutionPlan> needs { std.tasks.Tasks, Client } fails { Error } {
+    let changes: Vec<ExecutionPlan> = []
+    if width == 1 || desired.len() < 2 {
+        for r in desired { changes.push(observe_one(r, current)?) }
+        return changes
+    }
+    // Negotiate first: otherwise every worker would repeat a failing handshake.
+    let seen: Set<str> = Set.new()
+    for r in desired { if seen.insert(r.provider.clone()) { let _ = metadata(r)? } }
+    let failed = std.sync.Atomic.new(false)
+    let results: Vec<Option<Result<ExecutionPlan, Error>>> = std.tasks.for_n_bounded(desired.len(), width) { index =>
+        if failed.load(.Acquire) { return .None }
+        let result = try { observe_one(desired[index], current)? }
+        if result is .Err { failed.store(true, .Release) }
+        .Some(result)
+    }
+    for result in results {
+        if result is .Some(.Err(error)) { fail error.clone() }
+        if result is .Some(.Ok(change)) { changes.push(change.clone()) }
+    }
+    changes
+}
+
 // Only observed resources can supply a previous config for a differential update.
-priv fn prepare(desired: [Resource], current: [Resource]) -> ExecutionPlan needs { Client } fails { Error } {
+priv fn prepare(desired: [Resource], current: [Resource], width: u64) -> ExecutionPlan needs { std.tasks.Tasks, Client } fails { Error } {
     let observations: Vec<str> = []
     let steps: Vec<Operation> = []
     let preview = ""
     let importing = false
     for r in desired {
-        let tracked = find_by_id(current, r.id)
-        if tracked is .Some(existing) {
+        if find_by_id(current, r.id) is .Some(existing) {
             if existing.provider != r.provider { fail Error { kind: .Validation, message: "provider change for ${r.id} requires explicit migration" } }
         }
+    }
+    let changes = observe_all(desired, current, width)?
+    for position in 0..desired.len() {
+        let r = desired[position]
+        let change = changes[position]
+        let tracked = find_by_id(current, r.id)
         if tracked is .Some(old) {
             if removes_guard(old, r) { preview.push("! remove lifecycle protection: ${r.id}\n") }
             else if old.lifecycle != r.lifecycle { preview.push("~ lifecycle: ${r.id}\n") }
         }
         let lookup = tracked ?? r.clone()
-        let _ = metadata(lookup)?
-        let change = plan_observed(r, tracked)?
         for digest in change.observations { observations.push(digest.clone()) }
         for step in change.steps {
             if step.action is .ReplaceOld {
