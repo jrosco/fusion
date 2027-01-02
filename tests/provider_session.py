@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import tempfile
+import threading
 import time
 import unittest
 
@@ -29,7 +30,7 @@ def resource(name, *deps, size=1):
 def running(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -285,6 +286,82 @@ class Session(unittest.TestCase):
         applied = {line.split()[1] for line in self.lines('ops') if ' apply ' in line}
         self.assertGreaterEqual(len(applied), 4)
         self.assertEqual(len(self.lines('effects')), 8)
+
+    def most_live(self, *args, **env):
+        """Run a command and return its highest count of live provider sessions."""
+        before, counts, done = len(self.lines('serves')), [0], threading.Event()
+
+        def watch():
+            while not done.wait(0.002):
+                counts.append(sum(running(int(pid)) for pid in self.lines('serves')[before:] if pid))
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            self.cli(*args, **env)
+        finally:
+            done.set()
+            watcher.join()
+        return max(counts), len(self.lines('serves')) - before
+
+    def test_pool_reuses_processes_within_the_ceiling(self):
+        self.desired(*[resource(f'r{i}') for i in range(16)])
+        for command in (('plan', 'dev'), ('apply', 'dev', '--auto-apply'), ('destroy', 'dev', '--auto-apply')):
+            with self.subTest(command=command[0]):
+                live, started = self.most_live(*command, '--parallelism', '4', IO_DELAY='0.02')
+                self.assertEqual((live, started), (4, 4))
+        self.assertEqual(len(self.lines('effects')), 32)
+
+    def test_ceiling_covers_all_providers(self):
+        for name in ('second', 'third'):
+            self.script(name, (self.root/'provider').read_text())
+            self.cli('plugin', 'install', name, self.root/name)
+        # Blocks of one provider, so each block wants children the last one left idle.
+        names = ['mock'] * 6 + ['second'] * 6 + ['third'] * 6
+        self.desired(*[dict(resource(f'r{i}'), provider=name) for i, name in enumerate(names)])
+        live, _ = self.most_live('apply', 'dev', '--auto-apply', '--parallelism', '4', IO_DELAY='0.02')
+        self.assertEqual(live, 4)
+        self.assertEqual(len(self.lines('effects')), 18)
+        live, started = self.most_live('plan', 'dev')
+        self.assertEqual((live, started), (3, 3))
+
+    def test_parallel_plan_matches_serial(self):
+        items = [resource(f'r{i}', *([f'r{i - 1}'] if i % 3 else [])) for i in range(12)]
+        self.desired(*items)
+        for session in '01':
+            with self.subTest(session=session):
+                wide = self.cli('plan', 'dev', '--parallelism', '4', SLOW_NAME='r0', FUSION_SESSION=session)
+                self.assertEqual(wide, self.cli('plan', 'dev', FUSION_SESSION=session))
+        self.apply('--parallelism', '4')
+        names = [line.split()[2] for line in self.lines('effects')]
+        for i in range(12):
+            if i % 3:
+                self.assertLess(names.index(f'r{i - 1}'), names.index(f'r{i}'))
+
+    def test_peers_finish_in_any_order(self):
+        self.desired(*[resource(f'r{i}') for i in range(4)])
+        self.apply('--parallelism', '4', SLOW_NAME='r0')
+        self.assertEqual(self.lines('effects')[-1], 'session apply r0')
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_failed_read_stops_a_parallel_plan(self):
+        self.desired(*[resource(f'r{i}') for i in range(30)])
+        text = self.cli('plan', 'dev', '--parallelism', '4', ok=False, IO_DELAY='0.01',
+                        MODE='refuse', FAULT_OP='read', FAULT_NAME='r2')
+        self.assertIn('[Denied] not allowed', text)
+        self.assertLess(len(self.ops()), 20)
+
+    def test_uncertain_write_outranks_a_refusal(self):
+        # r0 is refused while its peer's reply is lost: recovery must win.
+        self.desired(resource('a'), resource('b'), resource('c', 'a', 'b'))
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if faulty and mode == 'refuse':",
+                                               "    if operation == 'apply' and name == 'b':\n"
+                                               "        return refusal('Denied', 'peer refused')\n"
+                                               "    if faulty and mode == 'refuse':"))
+        text = self.apply('--parallelism', '2', ok=False, MODE='crash', FAULT_NAME='a', IO_DELAY='0.02')
+        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assert_locked(text)
 
     def start(self, *args, **env):
         p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,
