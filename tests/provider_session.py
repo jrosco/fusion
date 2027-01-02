@@ -82,7 +82,8 @@ class Session(unittest.TestCase):
 
     def alive(self):
         """Provider processes that outlived the command."""
-        return [pid for pid in set(self.pids()) if running(pid)]
+        started = {int(line) for line in self.lines('serves')}
+        return [pid for pid in started | set(self.pids()) if running(pid)]
 
     def apply(self, *args, **kw):
         return self.cli('apply', 'dev', '--auto-apply', *args, **kw)
@@ -375,6 +376,52 @@ class Session(unittest.TestCase):
         self.apply(MODE='chatty')
         self.assertEqual(self.lines('effects'), ['session apply a'])
         self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_late_output_to_an_idle_process(self):
+        # mock speaks out of turn while second is working, then is needed again.
+        self.script('second', (self.root/'provider').read_text())
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.desired(resource('a'), dict(resource('b'), provider='second'), resource('c'))
+        _, started = self.most_live('plan', 'dev', IO_DELAY='0.1', MODE='late', FAULT_OP='plan', FAULT_NAME='a')
+        self.assertEqual(started, 3)
+        self.assertEqual(len(self.ops()), 6)
+
+    def test_binary_replaced_during_eviction(self):
+        source = (self.root/'provider').read_text()
+        self.script('second', source)
+        self.cli('plugin', 'install', 'second', self.root/'second')
+        self.script('replacement', source.replace("def serve():\n", "def serve():\n    log('swapped', 'x')\n"))
+        # An evicted mock process replaces the next provider's binary as it exits.
+        self.script('provider', source.replace("    if mode == 'linger':", "    if (root/'replacement').exists():\n"
+                                               "        os.replace(root/'replacement', root/'second')\n"
+                                               "    if mode == 'linger':"))
+        self.desired(*[dict(resource(f'r{i}'), provider=('mock', 'second')[i // 2]) for i in range(4)])
+        text = self.apply('--parallelism', '2', ok=False, IO_DELAY='0.05')
+        self.assertIn('second changed during this command', text)
+        self.assertEqual((self.lines('swapped'), self.lines('effects')), ([], []))
+
+    def test_failed_handshake_is_not_repeated(self):
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if sys.argv[1] == 'metadata':\n",
+                                               "    if sys.argv[1] == 'metadata':\n        sys.exit(1)\n"))
+        self.desired(*[resource(f'r{i}') for i in range(8)])
+        before = self.starts('metadata')
+        self.cli('plan', 'dev', '--parallelism', '8', ok=False)
+        self.assertEqual(self.starts('metadata') - before, 1)
+
+    def test_processes_close_before_state_prompts(self):
+        self.apply()
+        (self.root/'object-a').write_text(json.dumps({'Item': dict(name='a', data='drift')}))
+        (self.root/'object-b').write_text(json.dumps({'Item': dict(name='b', data='b')}))
+        for args, operation in ((('refresh', 'dev'), 'read'), (('import', 'dev', 'mock', 'b'), 'import')):
+            with self.subTest(command=args[0]):
+                before = len(self.ops(operation))
+                p = self.start(*args)
+                wait_until(lambda: len(self.ops(operation)) > before)
+                wait_until(lambda: not self.alive())
+                self.assertIsNone(p.poll())
+                out, _ = p.communicate('y\n', timeout=20)
+                self.assertEqual(p.returncode, 0, out)
 
     def start(self, *args, **env):
         p = sp.Popen([BIN, *args], env={**self.env, **env}, cwd=self.root, text=True,

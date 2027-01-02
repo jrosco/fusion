@@ -43,6 +43,9 @@ priv fn observe_all(desired: [Resource], current: [Resource], width: u64) -> Vec
         for r in desired { changes.push(observe_one(r, current)?) }
         return changes
     }
+    // Negotiate first: otherwise every worker would repeat a failing handshake.
+    let seen: Set<str> = Set.new()
+    for r in desired { if seen.insert(r.provider.clone()) { let _ = metadata(r)? } }
     let failed = std.sync.Atomic.new(false)
     let results: Vec<Option<Result<ExecutionPlan, Error>>> = std.tasks.for_n_bounded(desired.len(), width) { index =>
         if failed.load(.Acquire) { return .None }

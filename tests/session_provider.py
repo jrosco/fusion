@@ -152,6 +152,10 @@ def serve():
                 time.sleep(0.001)
             send(reply + '\n')
             os._exit(0)
+        elif faulty and mode == 'late':
+            send(reply + '\n')
+            time.sleep(0.02)
+            send(reply + '\n')
         elif faulty and mode == 'chatty':
             send(reply + '\n')
             time.sleep(0.05)

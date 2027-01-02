@@ -13,6 +13,7 @@ priv struct PooledChild {
 // at most that. Live children stay within the larger of `peak` and the number of
 // providers in use, which lets a serial command keep one per provider. A request
 // therefore always finds room by evicting an idle child and never has to wait.
+// One-shot calls to other providers are not counted; --parallelism bounds those.
 priv struct SessionPool {
     idle: Vec<PooledChild>,
     busy: u64 = 0,
@@ -84,7 +85,7 @@ priv fn evict(mut state: SessionPool) -> Option<PooledChild> {
 // Reuse an idle child or start one. Nothing has been sent yet, so replacing a
 // child that died or spoke out of turn while idle cannot repeat an operation.
 // Every successful checkout must end in checkin or discard.
-priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Process } fails { Error } {
+priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity: str) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     let Reservation { matching, evicted } = pool.with_mutex { mut state => reserve(mut state, plugin.name, identity) }
     match move evicted {
         .Some(entry) => {
@@ -101,6 +102,13 @@ priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity
         },
         .None => (),
     }
+    // Evicting a child can take a second. Check again that the file about to run
+    // is the one this command negotiated with.
+    let current = binary_identity(plugin.bin) catch { failure => { release_slot(pool); fail failure } }
+    if current != identity {
+        release_slot(pool)
+        fail binary_changed(plugin.name)
+    }
     let command = std.sys.command(plugin.bin)
     std.sys.arg(mut command, "v2")
     std.sys.arg(mut command, "serve")
@@ -110,16 +118,20 @@ priv fn checkout(pool: Shared<Mutex<SessionPool>>, plugin: PluginEntry, identity
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch {
         std.sys.IoError { kind, .. } => {
-            pool.with_mutex { mut state => state.busy -= 1 }
+            release_slot(pool)
             fail Error { kind: .Provider, message: "cannot start ${plugin.name} session: $kind" }
         },
     }
 }
 
+priv fn release_slot(pool: Shared<Mutex<SessionPool>>) {
+    pool.with_mutex { mut state => state.busy -= 1 }
+}
+
 // A child whose reply was missing or invalid cannot be trusted again.
 priv fn discard(pool: Shared<Mutex<SessionPool>>, move child: std.sys.IoChild) needs { std.sys.Process } {
     child.abort()
-    pool.with_mutex { mut state => state.busy -= 1 }
+    release_slot(pool)
 }
 
 // An idle child must be running with nothing to say.

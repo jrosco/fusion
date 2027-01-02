@@ -43,14 +43,20 @@ priv fn capabilities(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry)
 }
 
 // Never plan with one executable and mutate through another.
-priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) needs { std.sys.Fs } fails { Error } {
+priv fn binary_changed(name: str) -> Error {
+    Error { kind: .Provider, message: "provider $name changed during this command; run it again" }
+}
+
+// Returns the identity that was checked.
+priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) -> str needs { std.sys.Fs } fails { Error } {
     let identity = binary_identity(plugin.bin)?
     let changed = cache.with_mutex { mut entries =>
         let differs = false
         for entry in entries { if entry.provider == plugin.name && entry.identity != identity { differs = true } }
         differs
     }
-    if changed { fail Error { kind: .Provider, message: "provider ${plugin.name} changed during this command; run it again" } }
+    if changed { fail binary_changed(plugin.name) }
+    identity
 }
 
 // Argv is the default transport. With sessions enabled, providers advertising
@@ -60,11 +66,11 @@ priv fn run_provider(path: str, session: bool, cache: Shared<Mutex<Vec<Negotiate
     let provider = resource.provider.clone()
     let plugin = lookup_plugin(path, provider)?
     if plugin.protocol != 2 { fail Error { kind: .Provider, message: "$provider: unsupported installed protocol; reinstall a v2 provider" } }
-    same_binary(cache, plugin)?
+    let identity = same_binary(cache, plugin)?
     if call is .Metadata { return capabilities(cache, plugin)? }
     let operation = fusion_protocol.operation(call)
     if resource.protocol != plugin.protocol { fail Error { kind: .Provider, message: "$provider protocol changed before $operation" } }
-    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke_session(pool, plugin, call)? }
+    if session && fusion_protocol.supports(capabilities(cache, plugin)?, "session-v1") { return invoke_session(pool, plugin, identity, call)? }
     invoke(plugin, call)?
 }
 
