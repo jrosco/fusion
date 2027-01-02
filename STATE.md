@@ -365,6 +365,10 @@ and real infrastructure before publishing any recovery. Divergent and
 unpublished local state blocks automatic replacement. Other clones cannot see
 an unpublished commit. Never force-push over a newer deployment.
 
+Interrupting Fusion does not stop a provider that is already working: it runs in
+its own process group and may still finish a change. Check for a running provider
+process before you treat the owner as stopped.
+
 For stale locks first verify that the owner stopped and no recovery is in
 progress. For file state remove only that stack's stale `.lock`. For Git use
 the exact observed lock ID with a lease, not unconditional deletion:

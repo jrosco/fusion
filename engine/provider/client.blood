@@ -13,9 +13,11 @@ priv struct Negotiated {
 }
 
 // Cheap enough to check on every call. Saved plans hash the whole binary instead.
-priv fn binary_identity(bin: str) -> str needs { std.sys.Fs } {
-    // An unreadable path fails with a clearer message when it is executed.
-    let stat = std.sys.Fs.stat(bin) catch { std.sys.IoError => return "$bin|unavailable" }
+priv fn binary_identity(bin: str) -> str needs { std.sys.Fs } fails { Error } {
+    // Follow links: replacing the target must count as a change.
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(bin)) catch {
+        std.sys.IoError { kind, .. } => fail Error { kind: .Provider, message: "cannot inspect provider at $bin: $kind" },
+    }
     "$bin|${stat.dev}|${stat.inode_hi}|${stat.inode}|${stat.len}|${stat.modified.ns}"
 }
 
@@ -25,7 +27,7 @@ priv fn binary_identity(bin: str) -> str needs { std.sys.Fs } {
 priv fn capabilities(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) -> fusion_protocol.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error } {
     cache.with_mutex { mut entries =>
         for entry in entries { if entry.provider == plugin.name { return entry.response.clone() } }
-        let identity = binary_identity(plugin.bin)
+        let identity = binary_identity(plugin.bin)?
         let response = invoke(.Argv, plugin, metadata_request())?
         entries.push(Negotiated { provider: plugin.name.clone(), identity, response: response.clone() })
         response
@@ -34,7 +36,7 @@ priv fn capabilities(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry)
 
 // Never plan with one executable and mutate through another.
 priv fn same_binary(cache: Shared<Mutex<Vec<Negotiated>>>, plugin: PluginEntry) needs { std.sys.Fs } fails { Error } {
-    let identity = binary_identity(plugin.bin)
+    let identity = binary_identity(plugin.bin)?
     let changed = cache.with_mutex { mut entries =>
         let differs = false
         for entry in entries { if entry.provider == plugin.name && entry.identity != identity { differs = true } }

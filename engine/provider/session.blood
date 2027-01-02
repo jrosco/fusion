@@ -16,6 +16,9 @@ priv fn session_once(plugin: PluginEntry, call: fusion_protocol.Request) -> fusi
     if line.len() > fusion_protocol.MAX_SESSION_FRAME {
         fail Error { kind: .Provider, message: "$name $operation request exceeds the 1 MiB session frame limit" }
     }
+    if call is .Apply { desired, .. } && !plannable(desired) {
+        fail Error { kind: .Provider, message: "$name apply refused: this configuration could not be planned again within the 1 MiB session frame limit" }
+    }
     line.push("\n")
     // No timeout_ns: it limits the child's whole life, not one request. Every
     // read and write below is bounded by the request deadline instead.
@@ -61,6 +64,14 @@ priv fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
     child.close_stdin()
     let _ = child.wait_within(1000000000) ?? .None
     child.abort()
+}
+
+// Planning sends desired and observed configuration together. Refuse to create
+// something that no later plan could send.
+priv fn plannable(desired: str) -> bool {
+    let call = fusion_protocol.Request.Plan { desired: desired.clone(), observed: .Some(desired.clone()) }
+    let .Some(frame) = fusion_protocol.session_frame("18446744073709551615", call) else { return false }
+    std.json.encode(frame).len() <= fusion_protocol.MAX_SESSION_FRAME
 }
 
 priv fn remaining(deadline: u64) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {

@@ -278,7 +278,8 @@ The engine writes one complete request and waits for exactly one correlated
 response before sending the next. A frame may be at most 1 MiB (1,048,576 bytes)
 excluding its LF, in either direction. Configuration is a string inside JSON, so
 quotes and backslashes are escaped again and count towards the limit. Fusion
-rejects an oversized request before sending it.
+rejects an oversized request before sending it. Planning sends desired and observed
+configuration together, so a configuration is limited to roughly half a frame.
 
 `provider_timeout_ms` covers one request, from its first byte to the complete
 reply. Partial output does not extend it.

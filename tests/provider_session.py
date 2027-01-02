@@ -16,7 +16,7 @@ if 'FUSION_BIN' not in os.environ:
 
 # The provider has written the resource, but no valid acknowledgement arrives.
 LOST_REPLIES = ('crash', 'wrongid', 'truncated', 'nolf', 'malformed', 'badversion',
-                'inconsistent', 'extra', 'nonutf8', 'hang', 'dupkey', 'extrafield',
+                'inconsistent', 'extra', 'nonutf8', 'hang', 'dupkey', 'dupnested', 'extrafield',
                 'drip', 'flood', 'overlimit')
 
 
@@ -198,9 +198,16 @@ class Session(unittest.TestCase):
 
     def test_large_request(self):
         # Beyond both the pipe capacity and the argv limit for one argument.
-        self.desired(resource('a', size=700000))
+        self.desired(resource('a', size=500000))
         self.apply()
-        self.assertEqual(self.lines('effects'), ['session apply a'])
+        self.assertIn('no changes', self.cli('plan', 'dev'))
+
+    def test_refuses_what_it_could_not_plan_again(self):
+        self.desired(resource('a', size=700000))
+        text = self.apply(ok=False)
+        self.assertIn('could not be planned again', text)
+        self.assertEqual(self.lines('effects'), [])
+        self.assertNotIn('lock retained', text)
 
     def test_provider_that_never_reads(self):
         self.settings(provider_timeout_ms=700)
@@ -261,6 +268,43 @@ class Session(unittest.TestCase):
                 self.assertNotIn('lock retained', text)
                 self.assertEqual(self.lines('effects'), [])
                 self.assert_unlocked()
+
+    def test_replaced_link_target_stops_before_mutation(self):
+        for session in '01':
+            with self.subTest(session=session):
+                self.reset()
+                source = (self.root/'provider').read_text()
+                self.script('replacement', source)
+                self.script('target', source.replace("    if operation == 'plan':\n", """    if operation == 'plan':
+        if (root/'replacement').exists():
+            os.replace(root/'replacement', root/'target')
+"""))
+                (self.root/'provider').unlink()
+                (self.root/'provider').symlink_to(self.root/'target')
+                text = self.apply(ok=False, FUSION_SESSION=session)
+                self.assertIn('changed during this command', text)
+                self.assertEqual(self.lines('effects'), [])
+
+    def test_argv_failure_after_running_is_uncertain(self):
+        text = self.apply(ok=False, FUSION_SESSION='0', MODE='verbose')
+        self.assertEqual(self.lines('effects'), ['argv apply a'])
+        self.assert_locked(text)
+
+    def test_argv_failure_to_start_is_not_uncertain(self):
+        source = (self.root/'provider').read_text()
+        self.script('provider', source.replace("    if operation == 'plan':\n",
+                                               "    if operation == 'plan':\n        (root/'provider').chmod(0o600)\n"))
+        text = self.apply(ok=False, FUSION_SESSION='0')
+        self.assertIn('cannot execute mock apply', text)
+        self.assertNotIn('lock retained', text)
+        (self.root/'provider').chmod(0o755)
+        self.assertEqual(self.lines('effects'), [])
+
+    def test_installs_relative_path_as_absolute(self):
+        self.cli('plugin', 'install', 'mock', 'provider')
+        manifest = json.loads((self.root/'.fusion/plugins/manifest.json').read_text())
+        self.assertEqual(manifest[0]['bin'], str((self.root/'provider').resolve()))
+        self.apply()
 
     def lifecycle(self, session):
         """Run the same command sequence and return everything observable."""

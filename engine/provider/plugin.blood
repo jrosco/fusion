@@ -65,8 +65,11 @@ priv fn plugin_install(name: str, bin: str) -> str needs { std.sys.Clock, std.sy
     for e in entries {
         if e.name != name { kept.push(e.clone()) }
     }
-    let protocol = negotiate(name, bin)?.protocol
-    kept.push(PluginEntry { name: name.clone(), bin: bin.clone(), protocol })
+    // A bare name would be looked up on PATH later, and a relative path from
+    // whatever directory the next command runs in.
+    let location = if std.path.is_abs(bin) { bin.clone() } else { std.path.join(run_tool("pwd", ["-P"])?.trim(), bin) }
+    let protocol = negotiate(name, location)?.protocol
+    kept.push(PluginEntry { name: name.clone(), bin: location, protocol })
     std.sys.Fs.write_atomic(path, std.json.encode(kept))?
     "installed provider '$name' (protocol $protocol)\n"
 }

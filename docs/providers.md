@@ -90,26 +90,46 @@ reply object — do not re-encode it as a string.
 ```python
 import json, sys
 
-for line in sys.stdin:
-    line = line.rstrip("\n")
-    if "\n" in line:
-        sys.exit(1)
-    try:
-        frame = json.loads(line)
-    except json.JSONDecodeError:
-        sys.exit(1)
-    rid, op, args = frame["request_id"], frame["op"], frame["args"]
+LIMIT = 1048576  # bytes per frame, excluding its LF
+ARITY = {"read": (1,), "plan": (1, 2), "apply": (1, 2), "destroy": (1,)}
 
-    if op not in ("read", "plan", "apply", "destroy", "import", "schema"):
-        print(json.dumps({"request_id": rid, "response": {
-            "protocol": 2, "ok": False,
-            "error": {"code": "InvalidRequest", "message": "unknown op", "retryable": False}
-        }}), flush=True)
-        continue
 
-    # ... dispatch to existing v2 handler ...
-    response = handle_v2(op, *args)
-    print(json.dumps({"request_id": rid, "response": response}), flush=True)
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def refuse(message):
+    return {"protocol": 2, "ok": False,
+            "error": {"code": "InvalidRequest", "message": message, "retryable": False}}
+
+
+def serve():
+    while True:
+        line = sys.stdin.buffer.readline(LIMIT + 2)
+        if not line:
+            return 0  # clean EOF
+        if not line.endswith(b"\n") or len(line) > LIMIT + 1:
+            return 1  # truncated or oversized
+        try:
+            frame = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
+            rid, op, args = frame["request_id"], frame["op"], frame["args"]
+        except (ValueError, KeyError, TypeError):
+            return 1
+        if len(frame) != 3 or not isinstance(rid, str) or not rid or not isinstance(op, str) \
+                or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            return 1
+        if op not in ARITY:  # add import and schema only if advertised
+            response = refuse("unknown operation")
+        elif len(args) not in ARITY[op]:
+            response = refuse("wrong argument count")
+        else:
+            # Shared with the argv driver. Let an uncertain write end the process.
+            response = handle_v2(op, *args)
+        sys.stdout.write(json.dumps({"request_id": rid, "response": response}) + "\n")
+        sys.stdout.flush()
 ```
 
 See `tests/session_vectors.py` for independent wire-format tests (no Blood SDK).
