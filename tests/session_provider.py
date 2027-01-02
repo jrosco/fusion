@@ -74,15 +74,13 @@ def send(text):
 def serve():
     if mode == 'noserve':
         sys.exit(3)
-    if mode == 'partial':
-        os.read(0, 10)
-        os._exit(1)
     if mode == 'banner':
         send('ready\n')
     if mode == 'deaf':
         time.sleep(60)
     for line in sys.stdin:
         frame = json.loads(line)
+        log('ids', frame['request_id'])
         operation = frame['op']
         config = json.loads(frame['args'][0])
         name = config['id'] if operation == 'import' else config['Item']['name']
@@ -136,9 +134,21 @@ def serve():
                 sys.stdout.buffer.write(data[start:start + 7])
                 sys.stdout.buffer.flush()
                 time.sleep(0.001)
-        elif faulty and mode == 'exitafter':
+        elif faulty and mode == 'partial':
+            # Answer, then take only part of the next request.
             send(reply + '\n')
-            os._exit(7)
+            os.read(0, 10)
+            os._exit(1)
+        elif faulty and mode == 'exitafter':
+            # Exit first and let a fork deliver the reply, so the engine always
+            # finds this process gone before its next request.
+            serving_pid = os.getpid()
+            if os.fork():
+                os._exit(7)
+            while os.getppid() == serving_pid:
+                time.sleep(0.001)
+            send(reply + '\n')
+            os._exit(0)
         else:
             send(reply + '\n')
 
