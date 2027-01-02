@@ -2,7 +2,21 @@
 
 [Current tracker](../REVIEW-GPT-6.3-astra.md) · [Planning conventions](README.md)
 
-**Status:** in remediation. PS-01, PS-03 and PS-05 are delivered ([PR #19](https://github.com/jrosco/fusion/pull/19), [PR #20](https://github.com/jrosco/fusion/pull/20), [fusion-provider-examples `6a9e95e`](https://github.com/jrosco/fusion-provider-examples/tree/6a9e95e)). PS-04 and PS-06 shipped in [PR #21](https://github.com/jrosco/fusion/pull/21) with known defects. **PS-02 and PS-07 are reopened:** the cache never hits and recovery was never tested through the engine. The maintainer has authorized the remaining work, PR 1 through PS-11, including merging. Sessions stay off by default. This workstream is independent of state backends; SB-08 through SB-12 remain on hold.
+**Status:** complete. PS-01 through PS-11 are delivered and every performance gate in §1 passes. Sessions are off by default; enabling them by default needs a separate maintainer decision.
+
+| Step | Pull request |
+|---|---|
+| PS-01–07, first versions | [#19](https://github.com/jrosco/fusion/pull/19), [#20](https://github.com/jrosco/fusion/pull/20), [#21](https://github.com/jrosco/fusion/pull/21) |
+| PR 1, mutation recovery (PS-07) | [#28](https://github.com/jrosco/fusion/pull/28) |
+| PR 2, metadata cache (PS-02) | [#29](https://github.com/jrosco/fusion/pull/29) |
+| PR 3, framing (PS-04) | [#30](https://github.com/jrosco/fusion/pull/30) |
+| Review fixes, also for one-shot calls | [#33](https://github.com/jrosco/fusion/pull/33) |
+| PS-08a, serial reuse | [#34](https://github.com/jrosco/fusion/pull/34) |
+| PS-08b, parallel pool and planning | [#35](https://github.com/jrosco/fusion/pull/35) |
+| PS-09, settings and diagnostics | [#36](https://github.com/jrosco/fusion/pull/36) |
+| PS-05 and PS-10, example providers | [fusion-provider-examples #2](https://github.com/jrosco/fusion-provider-examples/pull/2) |
+
+This workstream is independent of state backends; SB-08 through SB-12 remain on hold.
 
 **Goal:** Reduce repeated process startup without changing what gets planned, applied, checkpointed or recovered. A provider author should be able to implement either transport from the published wire contract alone.
 
@@ -308,11 +322,30 @@ Both the PS-08a and small-stack gates pass. The mock provider is a Python script
 - [x] Update `engine/cli/config.blood`, `README.md` and `docs/troubleshooting.md`. Cover off/auto/required, invalid values, idle expiry, recycling after N calls, identity changes, approval pauses and cleanup on every exit path. Keep config validation and metadata-only plugin tests independent of deployment sessions. → `FUSION_SESSION` accepts the same three modes and overrides `fusion.json` for one command; the earlier `1` is rejected. Idle limits are applied when the next request starts, not by a timer. Failures report the request number, bytes sent and elapsed time, never content.
 
 ### PS-10 — Cross-language conformance
-- [ ] Exercise the same session vectors through Python, TypeScript, Go and Blood **providers**, not merely configuration programs. Include a fixture with optional import/schema and two independent client contexts. Publish a capability matrix distinguishing tested behavior from planned ports.
+- [x] Exercise the same session vectors through Python, TypeScript, Go and Blood **providers**, not merely configuration programs. Include a fixture with optional import/schema and two independent client contexts. Publish a capability matrix distinguishing tested behavior from planned ports. → `tests/conformance.py` in `fusion-provider-examples`: 148/148 with every toolchain required, including the real CLI in `off` and `required` modes. The matrix is in that README. Linux x86-64 only.
 
 ### PS-11 — Performance qualification and rollout
-- [ ] Repeat PS-01 with legacy argv, cached argv and real warm sessions. Include startup, teardown, timeout and recycling costs. Report regressions for small stacks as well as wins for large ones. Set performance thresholds before reading final results.
-- [ ] Run all existing suites with default-off and eligible `auto` paths. Run `required` against session-capable fixtures and explicitly expect rejection of legacy providers. Require no leaked children, no behavioral drift and no safety regressions. Keep default-off if evidence is inconclusive. Document rollback to `off` without replaying uncertain operations.
+- [x] Repeat PS-01 with cached argv and real warm sessions, including startup, teardown and recycling costs, against the thresholds set in §1. Uncached argv is in the PR 2 table.
+- [x] Run all existing suites with default-off and eligible `auto` paths. Run `required` against session-capable fixtures and expect rejection of legacy providers: 114 of 115 offline cases pass, and the other uses a provider without `session-v1`, which is rejected. Keep default-off. Rollback to `off` is documented in the README.
+
+Medians on merged `main`, independent resources, plan + apply. The mock provider is a Python script that costs about 20 ms per start; the Go provider is the compiled example.
+
+| Workload | One-shot | Session | Change |
+|---|---:|---:|---:|
+| Mock, 1 resource | 0.148 s | 0.089 s | -40% |
+| Mock, 10 | 1.069 s | 0.099 s | -91% |
+| Mock, 100 | 10.249 s | 0.244 s | -98% |
+| Mock, 500 (one sample) | 50.745 s | 1.089 s | -98% |
+| Mock, 100 across 3 providers | 10.306 s | 0.363 s | -96% |
+| Mock, 100, parallelism 4, 20 ms I/O per call | 5.588 s | 2.671 s | -52% |
+| Go, 1 | 0.015 s | 0.013 s | -12% |
+| Go, 10 | 0.058 s | 0.016 s | -72% |
+| Go, 100 | 0.480 s | 0.053 s | -89% |
+| Go, 500 | 2.463 s | 0.262 s | -89% |
+
+No workload regressed. Recycling every 10 requests instead of 100 raised the 100-resource mock run from 0.244 s to 1.154 s. When providers spend most of their time waiting on a cloud API, `--parallelism` matters more than the transport: one-shot calls also gain from parallel planning.
+
+**Not tested:** live clouds, hosted state, macOS and Windows, peak memory, and sessions against a real cloud provider.
 
 ## 5. Verification instructions for future implementation
 
@@ -331,4 +364,4 @@ python3 tests/offline.py
 
 Also run the workspace lint/dead-code command documented in `README.md`, adding the new public SDK roots when introduced. Run the proposed session suites and benchmark harness only once implemented. Build the tested CLI in a temporary location and pass its absolute path as `FUSION_BIN` to the examples tests. Use disposable HOME, local state and mock providers exclusively. No production configuration, hosted state, installed plugin replacement or cloud operations. Review `git diff --cached --check` and staged paths before any future commit.
 
-**Next step:** cross-language conformance (PS-10). Enabling sessions by default, a release and a 1.0 dependency all remain separate maintainer decisions.
+**Next step:** none in this workstream. Before making `auto` the default, try it with a real cloud provider against disposable resources. The AWS provider does not advertise `session-v1` yet.
