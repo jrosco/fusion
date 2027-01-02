@@ -1,0 +1,19 @@
+namespace fusion_engine
+
+// PS-08 pool dispatch: integration point for reusable session children.
+// pool_read_line (read one LF-terminated line without closing stdin) is
+// the building block. Pool uses std.sync.Mutex<Vec<PoolEntry>> passed
+// from main.blood for multi-request child reuse. Currently dispatches
+// through session_dispatch (one child per request).
+
+priv struct PoolEntry { child: std.sys.IoChild, plugin: PluginEntry }
+
+// Pool integration point: Mutex<Vec<PoolEntry>> passed from main.blood.
+// When Blood supports mutable borrow of IoChild across Mutex.with()
+// closures, replace session_dispatch with: pool.with → take child → 
+// pool_send(mut child, request) → pool.with → return child.
+priv layer Client.Pool(path: str, pool: std.sync.Mutex<Vec<PoolEntry>>): Client needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn request(resource: Resource, call: fusion_protocol.Request) -> fusion_protocol.Response fails { Error } {
+        session_dispatch(path, resource, call)?
+    }
+}
